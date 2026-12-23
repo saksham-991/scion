@@ -11,7 +11,7 @@ QUIET="-Wno-objc-protocol-method-implementation -Wno-nonnull -Wno-missing-noesca
   -Wno-objc-missing-super-calls -Wno-objc-designated-initializers -Wno-incomplete-implementation -Wno-objc-method-access \
   -Wno-atomic-property-with-user-defined-accessor -Wno-gnu-folding-constant -Wno-mismatched-parameter-types"
 OBJC="-fobjc-runtime=macosx-11 -fno-objc-arc -fobjc-exceptions -funwind-tables -fconstant-cfstrings"
-FOUNDATION="NSString collections system regex json runloop extra swift calendar url plist coder cf more kvo eventkit xpc constlit compat"
+FOUNDATION="NSString collections system regex json runloop extra swift calendar url plist coder cf more kvo eventkit xpc constlit compat account"
 for f in $FOUNDATION; do
   echo "  $f"
   clang $G -ffreestanding $W $QUIET -isystem ../sdk/include $OBJC -fexceptions -c foundation/$f.m -o $T/f_${f}_arm64.o

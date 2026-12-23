@@ -350,7 +350,9 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
 - (NSArray *)orderedWindows { return [self windows]; }
 - (NSWindow *)windowWithWindowNumber:(NSInteger)n { for (NSWindow *w in g_windows_list()) if (w.windowNumber == n) return w; return nil; }
 - (NSWindow *)keyWindow { for (NSWindow *w in g_windows_list()) if (w.isKeyWindow) return w; return nil; }
+- (NSWindow *)_keyWindow { return [self keyWindow]; }
 - (NSWindow *)mainWindow { return [self keyWindow]; }
+- (NSWindow *)_mainWindow { return [self mainWindow]; }
 - (NSWindow *)modalWindow { return objc_getAssociatedObject(self, "mw_modal_window"); }
 - (NSEvent *)currentEvent { return _current; }
 - (BOOL)isActive { return _active; }
@@ -699,6 +701,10 @@ N(NSWindowDidMoveNotification) N(NSWindowWillMoveNotification) N(NSWindowDidMini
 N(NSWindowDidDeminiaturizeNotification) N(NSWindowWillEnterFullScreenNotification) N(NSWindowDidEnterFullScreenNotification)
 N(NSWindowWillExitFullScreenNotification) N(NSWindowDidExitFullScreenNotification) N(NSWindowDidChangeBackingPropertiesNotification)
 N(NSWindowDidChangeScreenNotification) N(NSWindowDidChangeOcclusionStateNotification) N(NSWindowDidExposeNotification) N(NSWindowDidUpdateNotification)
+N(NSWindowDidBecomeVisibleNotification) N(NSWindowDidResignVisibleNotification)
+/* Apple's private __NSWindowDidBecomeVisible notification-name symbol: the C name has one leading
+ * underscore, so the Mach-O symbol has two (the name Safari imports). */
+NSString *const _NSWindowDidBecomeVisible = @"NSWindowDidBecomeVisibleNotification";
 N(NSViewFrameDidChangeNotification) N(NSViewBoundsDidChangeNotification) N(NSViewGlobalFrameDidChangeNotification)
 N(NSControlTextDidChangeNotification) N(NSControlTextDidBeginEditingNotification) N(NSControlTextDidEndEditingNotification)
 N(NSMenuDidSendActionNotification) N(NSMenuWillSendActionNotification) N(NSWorkspaceDidActivateApplicationNotification)

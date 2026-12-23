@@ -204,7 +204,9 @@ static std::string locate(const std::string &name, Image *loader) {
         {"libc++abi", "libc++.1"}, {"libc++", "libc++.1"},
         {"libswiftUniformTypeIdentifiers", "UniformTypeIdentifiers"},   /* the Swift overlay ships inside scion's framework */
         {"libswiftIOKit", "AppKit"},
-        {"Accounts", "libSystem.B"},   /* not shipped: soft-linked through dlopen, no symbols found */
+        {"Accounts", "Foundation"},   /* not shipped: AC* shims live in Foundation */
+        {"AppleAccount", "Foundation"},   /* soft-linked by SafariCore's _AccountsLibrary; AC* shims live in Foundation */
+        {"libAccessibility", "libSystem.B"},   /* AccessibilityUtilities: AX stubs live in libSystem */
     };
     if (!name.rfind("@rpath/", 0)) {
         std::vector<std::string> rp = loader->rpaths;

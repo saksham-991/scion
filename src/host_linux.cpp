@@ -852,6 +852,7 @@ HC hc_dl(A op, A a, A b, A, A, A) {
     if (op == 0) {   /* dlopen */
         if (!a) return (A)g_main;
         std::string name = (const char *)a;
+        TRACE("dlopen request: %s\n", name.c_str());
         for (Image *i : g_images) if (i->dpath == name || i->install_name == name) return (A)i;
         struct stat st;
         std::string f = name[0] != '@' && !stat(name.c_str(), &st) && S_ISREG(st.st_mode) ? name : locate_dl(name);

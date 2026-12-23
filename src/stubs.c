@@ -331,6 +331,8 @@ const void *LSSharedFileListItemCopyResolvedURL(void *item, uint32_t flags, void
 int LSSharedFileListItemRemove(void *list, void *item) { return -50; }
 const void *LSCopyDefaultRoleHandlerForContentType(const void *type, uint32_t role) { return 0; }
 const void *LSCopyDefaultHandlerForURLScheme(const void *scheme) { return 0; }
+/* no LaunchServices application database: no handler apps for a bundle id */
+const void *LSCopyApplicationURLsForBundleIdentifier(const void *bundleId, void **outError) { if (outError) *outError = 0; return 0; }
 
 /* ---------------- Launch Services template app proxy: no template application ---------------- */
 int _LSTemplateProxyApplicationInitialize(void *a, void *b, void *c, void *d) { return 0; }

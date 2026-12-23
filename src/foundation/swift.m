@@ -473,6 +473,15 @@ NAME(nameSuffix, setNameSuffix, 4) NAME(nickname, setNickname, 5)
 + (instancetype)defaultOrthographyForLanguage:(NSString *)l { return [[[self alloc] init] autorelease]; }
 @end
 @implementation NSLinguisticTagger
++ (NSArray *)availableTagSchemesForLanguage:(NSString *)lang { return @[@"token", @"lexicon", @"name-type", @"name", @"orthography"]; }
++ (NSArray *)availableTagSchemesForUnit:(NSInteger)unit language:(NSString *)lang { return [self availableTagSchemesForLanguage:lang]; }
++ (NSString *)dominantLanguageForString:(NSString *)s { return @"en"; }
+- (NSArray *)tagSchemes { return [[self class] availableTagSchemesForLanguage:@"en"]; }
+- (NSArray *)linguisticTagsInRange:(NSRange)r scheme:(NSString *)s options:(NSLinguisticTaggerOptions)o orthography:(NSOrthography *)orth tokenRanges:(NSArray **)tr {
+    if (tr) *tr = @[]; return @[];
+}
+- (void)enumerateLinguisticTagsInRange:(NSRange)r scheme:(NSString *)s options:(NSLinguisticTaggerOptions)o orthography:(NSOrthography *)orth
+                            usingBlock:(void (^)(NSString *, NSRange, NSRange, BOOL *))b {}
 @end
 /* ======================================================================= NSString additions the Swift overlay calls */
 static BOOL is_line_end(unichar c, BOOL para) { return c == '\n' || c == '\r' || c == 0x85 || c == 0x2029 || (!para && c == 0x2028); }

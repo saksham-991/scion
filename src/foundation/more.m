@@ -835,6 +835,8 @@ static NSHTTPCookie *parse_set_cookie(NSString *line, NSURL *u) {
     return s;
 }
 + (NSHTTPCookieStorage *)sharedCookieStorageForGroupContainerIdentifier:(NSString *)i { return [self sharedHTTPCookieStorage]; }
+/* private WebKit entry point: CFHTTPCookieStorageRef; NULL means "no CF-level backing store" */
+- (void *)_cookieStorage { return 0; }
 - (instancetype)init { if ((self = [super init])) _cookies = [[NSMutableArray alloc] init]; return self; }
 - (void)dealloc { [_cookies release]; [_file release]; [super dealloc]; }
 - (void)_mwChanged {

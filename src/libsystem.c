@@ -806,10 +806,22 @@ void *CRCopyCrashHistory(void) { return 0; }
 int TECGetWebTextEncodings(unsigned selector, uint32_t *out) { (void)selector; if (out) *out = 0; return 0; }
 int os_variant_has_internal_diagnostics(const char *s) { return 0; }
 int os_variant_is_darwinos(const char *s) { return 0; }
-/* SoftLinking helpers: optional frameworks are absent, so every lookup fails (callers handle NULL) */
-void *_sl_dlopen(const char *path, const char *symbol, int mode) { return 0; }
-void *_sl_dlsym(void *handle, const char *symbol, const void *location) { return 0; }
-const char *_sl_dlerror(void) { return 0; }
+/* SoftLinking helpers: try each candidate path in order, reporting the loaded handle through both
+ * the return value and *outHandle (Apple's WBSPrimaryAppleAccountObserver checks both). */
+void *dlopen(const char *, int);
+void *dlsym(void *, const char *);
+char *dlerror(void);
+void *_sl_dlopen(const char * const *paths, void **outHandle) {
+    void *h = 0;
+    if (paths) for (int i = 0; paths[i]; i++) {
+        h = dlopen(paths[i], 1 /* RTLD_LAZY */);
+        if (h) break;
+    }
+    if (outHandle) *outHandle = h;
+    return h;
+}
+void *_sl_dlsym(void *handle, const char *symbol) { return dlsym(handle, symbol); }
+const char *_sl_dlerror(void) { return dlerror(); }
 /* the keychain does not exist here: report no items instead of exiting (errSecItemNotFound) */
 int SecItemCopyMatching(void *query, void **result) { if (result) *result = 0; return -25300; }
 int SecItemAdd(void *attrs, void **result) { if (result) *result = 0; return -25300; }

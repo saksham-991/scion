@@ -316,7 +316,11 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
     _isVisible = how != 0;
     if (getenv("SCION_WINDOW_LOG"))
         fprintf(stderr, "[scion] window %p id=%u show=%d key=%d visible=%d\n", self, _wid, how, (int)_isKey, (int)_isVisible);
-    if (_isVisible && !was) { g_needs_update = YES; [_contentView setNeedsLayout:YES]; [self _mwSetNeedsRender]; }
+    if (_isVisible && !was) {
+        g_needs_update = YES; [_contentView setNeedsLayout:YES]; [self _mwSetNeedsRender];
+        extern NSString *const _NSWindowDidBecomeVisible;
+        [[NSNotificationCenter defaultCenter] postNotificationName:_NSWindowDidBecomeVisible object:self];
+    }
     if (how == 2) {
         [self _mwGeometry];
         NSView *initial = self.initialFirstResponder;

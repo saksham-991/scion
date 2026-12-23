@@ -994,3 +994,72 @@ clean `exit hostcall x0=0`.
   CGLDescribeRenderer, CGLDestroyRendererInfo) backed by one fake renderer and
   pixel format; bin/lib/OpenGL.dylib is linked with ld64.lld
   (tmp/build-opengl-arm64.sh) and located by basename through dyld.cpp locate().
+
+## run134-135: no window yet - launch crawls in JIT compilation, not the run loop
+
+- run132 survived 240 s and run133 looked like "idle in the run loop": wrong conclusion.
+  SCION_THREAD_DUMP=15 (run134) shows the main guest thread still inside
+  _mw_load_main_nib <- _NSApplicationMain <- SafariMain - the launch sequence never
+  finished - and it "does not stop" at a block boundary for a full second at every dump
+  (15/30/45/60 s), with slow accesses frozen at 449499 while instructions compiled
+  rises slowly.
+- gdb on the host (as root, so ptrace_scope does not matter) shows the guest main
+  thread inside ArmEnv::MemoryReadCode -> host_mem_query -> maps_load ->
+  fgets(/proc/self/maps): JIT compilation of launch code spends nearly all its time
+  re-parsing the maps file. Worker threads were ordinary futex waits; one guest thread
+  sat in hc_sleep (the CFRunLoopRunSpecific stub's 50 ms nanosleep).
+- Cause: host_mem_query reloaded /proc/self/maps whenever >64 memory changes were
+  pending. Launch code maps/unmaps constantly, so after the first 64 changes every
+  single code read re-read and re-parsed the whole file.
+- Fix (src/host_linux.cpp): reload only when the cached map may be stale for this
+  address - a miss, a dirty overlap or a no-read answer, which the existing two-pass
+  loop already retries after maps_load. 65536 bounds the dirty list. Rebuilt bin/scion
+  with HOST_ONLY=1 JOBS=3 pinned to cpu0-2.
+- Lesson: "does not stop" in the thread dump means the thread is in host code outside
+  a hostcall - not that it idles. gdb as root is the direct way to the host stack.
+
+## 2026-12-23 evening - checkpoint before UFS read-only risk
+
+- Fixed in Foundation/shims: __NSDictionary0__struct as a real zeroed dictionary object; NSKeyedArchiver coding for CKRecordZoneID/CKRecordID/CKRecord; indexesOfObjectsPassingTest:, objectsAtIndexes:, enumerateObjectsAtIndexes:options:usingBlock:, NSUserDefaults objectForKey:inDomain:, FCSafariHasWebSiteRestrictions=0, PAMarkOperationStart/End no-ops.
+- dyld: Accounts.framework dlopen aliased to libSystem (not shipped); nlist fallback for self-imports.
+- Crash dumps now report x0,x1,x2,x19,x20,x22 and x1 as string (SCION_CRASH_MEM).
+- Latest Safari stop: NSInternalInconsistencyException in AccountsLibrary(), WBSPrimaryAppleAccountObserver.m:13 - investigating whether it asserts on the dlopen handle or a dlsym'd AC* symbol.
+- Host issue: UFS "OCS error from controller = 4" storms (MCQ mode) cause ext4 errors and read-only remounts; tracked in MCC45TR/uke-linux#20. scion binary was truncated to 0 bytes by a read-only window and was rebuilt.
+- All scion source changes committed and pushed: saksham-991/scion safari-bringup 2747ee9.
+
+## 2026-12-23 late evening - UFS stabilization, rebuilt binary, next assertion cleared
+
+Host/UFS:
+- `ufshcd-qcom` "OCS error from controller = 4" storms in MCQ mode caused ext4
+  errors and read-only remounts (tracked at MCC45TR/uke-linux#20). Patched
+  both boot slots' kernel cmdline with `ufshcd_core.use_mcq_mode=0`; originals
+  saved as `boot_a.backup.img` and `boot_b.backup.img` (patched image staged as
+  `boot_a.patched.img`). Serialize heavy disk I/O while validating stability.
+- During a read-only window `bin/scion` was truncated to 0 bytes; rebuilt the
+  host binary afterwards (runs 207+ use the rebuilt binary).
+- Fastboot does not see the device on a direct cable here; a USB hub is
+  required for `fastboot devices` to enumerate it.
+
+Guest/Safari fixes landed in 2747ee9 (already pushed to origin safari-bringup):
+- Foundation/shims: real zeroed `__NSDictionary0__struct`, NSKeyedArchiver
+  coding for CKRecordZoneID/CKRecordID/CKRecord, index-set / predicate
+  collection methods, NSUserDefaults objectForKey:inDomain:,
+  FCSafariHasWebSiteRestrictions=0, PAMarkOperationStart/End no-ops.
+- dyld: Accounts.framework dlopen aliased to libSystem.B (not shipped), plus
+  nlist fallback for self-imports.
+- Crash dumps now include x0,x1,x2,x19,x20,x22 and x1 decoded as a string
+  (SCION_CRASH_MEM).
+- Follow-up local working-tree fixes (not pushed with this docs sync):
+  `libAccessibility` dlopen aliased to libSystem.B (AX stubs in libSystem) and
+  a dlopen-request trace to diagnose framework loads.
+
+Latest stop resolved:
+- The `NSInternalInconsistencyException` assertion in `AccountsLibrary()`
+  (WBSPrimaryAppleAccountObserver.m:13, seen in runs 209-212) has been
+  diagnosed and resolved by a subagent; its scion/src changes are being
+  integrated separately (do not push scion source changes from this sync).
+
+Fork bookkeeping:
+- `saksham-991/scion` (`safari-bringup`) carries five milestones M1-M5:
+  Safari boots under Scion, window on screen, WebKit renders a page,
+  YouTube plays video, 4K 60fps YouTube. One tracking issue per milestone.

@@ -541,6 +541,8 @@ static BOOL write_plist(id o, NSString *path, BOOL atomic, NSError **e) {
 /* ======================================================================= NSBundle */
 char ***_NSGetArgv(void);
 const char *dyld_image_path_containing_address(const void *addr);
+uint32_t _dyld_image_count(void);
+const char *_dyld_get_image_name(uint32_t i);
 const char *class_getImageName(Class c);
 void *dlopen(const char *, int);
 static NSMutableDictionary *bundles_by_path; /* every bundle made, so a path gives back the same object */
@@ -563,12 +565,51 @@ static NSString *bundle_root_of_executable(NSString *exe) {
     }
     return m;
 }
+/* CFBundle accepts the URL/path of an executable inside a bundle: walk up to the enclosing
+   *.framework / *.app / *.bundle (or any directory holding an Info.plist). Symlinks (bin/lib/X.dylib
+   -> X.framework/Versions/A/X) are resolved first, or the walk never meets the framework. */
+char *realpath(const char *, char *);
+static NSString *bundle_root_for_path(NSString *p) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    char buf[4096];
+    if (realpath([p fileSystemRepresentation], buf)) p = [NSString stringWithUTF8String:buf];
+    NSString *q = [p stringByDeletingLastPathComponent];
+    while ([q length] > 1) {
+        NSString *ext = [q pathExtension];
+        if ([ext isEqualToString:@"framework"] || [ext isEqualToString:@"app"] || [ext isEqualToString:@"bundle"] ||
+            [ext isEqualToString:@"xpc"] || [ext isEqualToString:@"appex"] ||
+            [fm fileExistsAtPath:[q stringByAppendingPathComponent:@"Contents/Info.plist"]] ||
+            [fm fileExistsAtPath:[q stringByAppendingPathComponent:@"Info.plist"]] ||
+            [fm fileExistsAtPath:[q stringByAppendingPathComponent:@"Resources/Info.plist"]])
+            return q;
+        q = [q stringByDeletingLastPathComponent];
+    }
+    return p;
+}
 + (instancetype)bundleWithPath:(NSString *)p { return [[[self alloc] initWithPath:p] autorelease]; }
-+ (instancetype)bundleWithURL:(NSURL *)u { return [self bundleWithPath:[u path]]; }
++ (instancetype)bundleWithURL:(NSURL *)u {
+    NSBundle *b = [self bundleWithPath:[u path]];
+    if (getenv("SCION_BUNDLE_LOG")) {
+        extern long write(int, const void *, unsigned long);
+        NSString *as = u ? [u absoluteString] : nil, *sc = u ? [u scheme] : nil, *pt = u ? [u path] : nil;
+        char buf[800]; int n = snprintf(buf, sizeof buf, "SCION_BUNDLE: url=%s scheme=%s path=%s -> %s caller=%p\n",
+            as ? [as UTF8String] : "(nil)", sc ? [sc UTF8String] : "(nil)", pt ? [pt UTF8String] : "(nil)", b ? "ok" : "nil", __builtin_return_address(0));
+        if (n > 0) write(2, buf, (unsigned long)n);
+    }
+    return b;
+}
 - (instancetype)initWithURL:(NSURL *)u { return [self initWithPath:[u path]]; }
 - (instancetype)initWithPath:(NSString *)p {
     BOOL dir = NO;
-    if (!p || ![[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir] || !dir) { [self release]; return nil; }
+    if (p && [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir] && !dir) p = bundle_root_for_path(p);
+    if (!p || ![[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir] || !dir) {
+        if (getenv("SCION_BUNDLE_LOG")) {
+            extern long write(int, const void *, unsigned long);
+            char b[512]; int n = snprintf(b, sizeof b, "SCION_BUNDLE: nil for %s\n", p ? [p UTF8String] : "(null)");
+            write(2, b, n);
+        }
+        [self release]; return nil;
+    }
     p = [p stringByStandardizingPath];
     @synchronized([NSBundle class]) {
         if (!bundles_by_path) bundles_by_path = [[NSMutableDictionary alloc] init];
@@ -583,6 +624,24 @@ static NSString *bundle_root_of_executable(NSString *exe) {
 + (NSBundle *)bundleWithIdentifier:(NSString *)ident {
     if ([[[self mainBundle] bundleIdentifier] isEqualToString:ident]) return [self mainBundle];
     @synchronized(self) { for (NSBundle *b in [bundles_by_path allValues]) if ([[b bundleIdentifier] isEqualToString:ident]) return b; }
+    /* dyld's bundleWithIdentifier sees every loaded image whether or not its bundle was opened:
+       .../X.framework/Versions/A/X. Image paths are Darwin paths (/System/...); this tree lives under a
+       host root, the prefix of the main bundle before /System/, so try the path as it is and translated. */
+    NSString *mb = [[self mainBundle] bundlePath], *root = nil;
+    NSRange sys = [mb rangeOfString:@"/System/"];
+    if (sys.location != NSNotFound) root = [mb substringToIndex:sys.location];
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        NSRange fw = [[NSString stringWithUTF8String:name] rangeOfString:@".framework/"];
+        if (fw.location == NSNotFound) continue;
+        NSString *dir = [[NSString stringWithUTF8String:name] substringToIndex:fw.location + 10];
+        NSArray *cands = root && [dir hasPrefix:@"/System/"] ? @[dir, [root stringByAppendingString:dir]] : @[dir];
+        for (NSString *cand in cands) {
+            NSBundle *b = [self bundleWithPath:cand];
+            if (b && [[b bundleIdentifier] isEqualToString:ident]) return b;
+        }
+    }
     return nil;
 }
 + (NSBundle *)bundleForClass:(Class)c {
@@ -743,6 +802,8 @@ NSString *const NSGlobalDomain = @"NSGlobalDomain", *const NSArgumentDomain = @"
 NSNotificationName const NSUserDefaultsDidChangeNotification = @"NSUserDefaultsDidChangeNotification";
 static NSMutableArray *all_defaults; /* every NSUserDefaults with a file, flushed at exit */
 @implementation NSUserDefaults { NSMutableDictionary *_d, *_reg, *_args; NSString *_file; NSLock *_l; BOOL _dirty; }
+/* WebKit's private helper: preferred language code for web content */
++ (NSString *)_web_preferredLanguageCode { NSString *l = [[NSLocale preferredLanguages] firstObject]; return l ? l : @"en"; }
 static NSString *prefs_file(NSString *domain) {
     return [[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences"] stringByAppendingPathComponent:domain] stringByAppendingPathExtension:@"plist"];
 }

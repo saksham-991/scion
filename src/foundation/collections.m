@@ -51,10 +51,27 @@ static void range_check(NSUInteger i, NSUInteger n, const char *what) {
 }
 - (instancetype)initWithArray:(NSArray *)a { NSUInteger n = [a count]; id *v = malloc((n + 1) * sizeof(id)); for (NSUInteger i = 0; i < n; i++) v[i] = [a objectAtIndex:i]; id r = [self initWithObjects:v count:n]; free(v); return r; }
 - (instancetype)initWithArray:(NSArray *)a copyItems:(BOOL)c { return [self initWithArray:a]; }
-- (void)dealloc { for (NSUInteger i = 0; i < _n; i++) [_o[i] release]; free(_o); [super dealloc]; }
+- (void)dealloc { extern id __NSArray0__; if (self == __NSArray0__) return; /* the empty @[] literal is immortal, like Apple's */ for (NSUInteger i = 0; i < _n; i++) [_o[i] release]; free(_o); [super dealloc]; }
 - (NSUInteger)count { return _n; }
-- (id)objectAtIndex:(NSUInteger)i { range_check(i, _n, "-[NSArray objectAtIndex:]"); return _o[i]; }
-- (id)objectAtIndexedSubscript:(NSUInteger)i { return [self objectAtIndex:i]; }
+- (id)objectAtIndex:(NSUInteger)i {
+    const char *bt = getenv("SCION_EXC_BT");
+    if (i >= _n && bt && *bt) { /* diagnostic: caller and class ride along in the reason */
+        char b[512]; snprintf(b, sizeof b, "*** -[%s objectAtIndex:]: index %lu beyond bounds [0 .. %ld] caller %p fp %p",
+                              class_getName(object_getClass(self)), (unsigned long)i, (long)_n - 1, __builtin_return_address(0), __builtin_frame_address(0));
+        mw_raise("NSRangeException", b);
+    }
+    range_check(i, _n, "-[NSArray objectAtIndex:]"); return _o[i];
+}
+- (id)objectAtIndexedSubscript:(NSUInteger)i {
+    NSUInteger n = [self count];
+    const char *bt = getenv("SCION_EXC_BT");
+    if (i >= n && bt && *bt) { /* diagnostic: caller and class ride along in the reason */
+        char b[512]; snprintf(b, sizeof b, "*** -[NSArray objectAtIndexedSubscript:]: index %lu beyond bounds [0 .. %ld] caller %p fp %p class %s",
+                              (unsigned long)i, (long)n - 1, __builtin_return_address(0), __builtin_frame_address(0), class_getName(object_getClass(self)));
+        mw_raise("NSRangeException", b);
+    }
+    return [self objectAtIndex:i];
+}
 /* everything below count and objectAtIndex: works through them: subclasses (Swift's bridged arrays) override only those */
 #define N [self count]
 #define AT(i) [self objectAtIndex:(i)]
@@ -226,14 +243,14 @@ static void hfree(struct htab *t) { for (NSUInteger i = 0; i < t->cap; i++) if (
 - (instancetype)init { return self; }
 - (instancetype)initWithObjects:(const id [])o forKeys:(const id [])k count:(NSUInteger)n {
     for (NSUInteger i = 0; i < n; i++) {
-        if (!o[i] || !k[i]) { char b[128]; snprintf(b, sizeof b, "*** -[NSDictionary initWithObjects:forKeys:count:]: attempt to insert nil %s from %s[%lu]", o[i] ? "key" : "object", o[i] ? "keys" : "objects", (unsigned long)i); mw_raise("NSInvalidArgumentException", b); }
+        if (!o[i] || !k[i]) { char b[192]; snprintf(b, sizeof b, "*** -[NSDictionary initWithObjects:forKeys:count:]: attempt to insert nil %s from %s[%lu] (key=%p object=%p)", o[i] ? "key" : "object", o[i] ? "keys" : "objects", (unsigned long)i, (void *)k[i], (void *)o[i]); mw_raise("NSInvalidArgumentException", b); }
         hput(&_t, [k[i] copyWithZone:0], [o[i] retain]);
     }
     return self;
 }
 - (instancetype)initWithDictionary:(NSDictionary *)d { for (id k in d) hput(&_t, [k copyWithZone:0], [[d objectForKey:k] retain]); return self; }
 - (instancetype)initWithDictionary:(NSDictionary *)d copyItems:(BOOL)c { return [self initWithDictionary:d]; }
-- (void)dealloc { hfree(&_t); [super dealloc]; }
+- (void)dealloc { extern id __NSDictionary0__; if (self == __NSDictionary0__) return; /* the empty @{} literal is immortal, like Apple's */ hfree(&_t); [super dealloc]; }
 - (NSUInteger)count { return _t.n; }
 - (id)objectForKey:(id)k { return hget(&_t, k); }
 /* beyond count, objectForKey: and enumeration everything goes through them (Swift's bridged dictionaries subclass NSDictionary) */
@@ -243,6 +260,11 @@ static void hfree(struct htab *t) { for (NSUInteger i = 0; i < t->cap; i++) if (
 - (NSArray *)allValues { NSMutableArray *a = [NSMutableArray array]; for (id k in self) [a addObject:[self objectForKey:k]]; return a; }
 - (NSArray *)keysSortedByValueUsingComparator:(NSComparator)c {
     return [[self allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) { return c([self objectForKey:a], [self objectForKey:b]); }];
+}
+- (NSArray *)keysSortedByValueUsingSelector:(SEL)sel {
+    return [[self allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return ((NSComparisonResult (*)(id, SEL, id))objc_msgSend)([self objectForKey:a], sel, [self objectForKey:b]);
+    }];
 }
 - (NSArray *)allKeysForObject:(id)o { NSMutableArray *a = [NSMutableArray array]; for (id k in self) if ([[self objectForKey:k] isEqual:o]) [a addObject:k]; return a; }
 - (NSEnumerator *)keyEnumerator { NSArray *k = [self allKeys]; id *v = malloc(([k count] + 1) * sizeof(id)); [k getObjects:v range:NSMakeRange(0, [k count])]; id e = [[[__NSKeyEnumerator alloc] initWithOwner:k items:v count:[k count]] autorelease]; free(v); return e; }

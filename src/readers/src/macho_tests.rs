@@ -138,3 +138,29 @@ fn chained_fixups() {
     assert_eq!(chained(&mut im, &fx, &mut |_, _, _| 1), Err(c"chained fixup outside the image"));
     assert_eq!(chained(&mut im, &fx[..20], &mut |_, _, _| 1), Err(c"truncated chained fixups header"));
 }
+
+#[test]
+fn chained_fixups_arm64e() {
+    /* same header and import, but the segment's pointer format is 12 (DYLD_CHAINED_PTR_ARM64E_USERLAND24):
+       the bind bit is 62, auth is 63, `next` is 11 bits, the arm64e bind ordinal is 24 bits and an
+       authenticated rebase keeps only its 32-bit target */
+    let mut fx = Vec::new();
+    for w in [0u32, 28, 64, 72, 1, 1, 0] { le32(&mut fx, w); }
+    le32(&mut fx, 1); le32(&mut fx, 8);
+    le32(&mut fx, 24); fx.extend_from_slice(&0x1000u16.to_le_bytes()); fx.extend_from_slice(&12u16.to_le_bytes());
+    le64(&mut fx, 0); le32(&mut fx, 0); fx.extend_from_slice(&1u16.to_le_bytes()); fx.extend_from_slice(&0u16.to_le_bytes());
+    fx.resize(64, 0);
+    le32(&mut fx, 1 << 9 | 1);
+    fx.resize(72, 0);
+    fx.extend_from_slice(b"\0_f\0");
+    let mut mem = [0u8; 32];
+    mem[0..8].copy_from_slice(&((1u64 << 62) | (1 << 51)).to_le_bytes());   /* bind import 0, next 8 bytes on */
+    mem[8..16].copy_from_slice(&(0x20u64 | (1 << 51)).to_le_bytes());      /* unauth rebase to mh + 0x20 */
+    mem[16..24].copy_from_slice(&((1u64 << 63) | 0x30).to_le_bytes());     /* auth rebase to mh + 0x30, last */
+    let mut im = image(&mut mem);
+    let mh = im.mh_rt;
+    let mut names = Vec::new();
+    chained(&mut im, &fx, &mut |o, n, _| { names.push((o, n.to_vec())); 0x7000 }).unwrap();
+    assert_eq!(names, vec![(1, b"_f".to_vec())]);
+    assert_eq!((im.get(0), im.get(8), im.get(16)), (0x7000, mh + 0x20, mh + 0x30));
+}

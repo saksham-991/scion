@@ -146,6 +146,7 @@ static NSLocale *current_locale;
     }
 }
 + (NSLocale *)autoupdatingCurrentLocale { return [self currentLocale]; }
++ (NSString *)internetServicesRegion { NSString *c = [[self currentLocale] countryCode]; return c ? c : @"US"; }
 + (NSLocale *)systemLocale { return [self localeWithLocaleIdentifier:@""]; }
 + (NSArray<NSString *> *)availableLocaleIdentifiers {
     return @[@"en", @"en_US", @"en_GB", @"en_AU", @"en_CA", @"es", @"es_ES", @"es_MX", @"fr", @"fr_FR", @"de", @"de_DE", @"it", @"it_IT",

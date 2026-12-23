@@ -130,8 +130,21 @@ const char *mach_error_string(int e) { return e ? "(os/kern) failure" : "(os/ker
 int mach_msg(void *m, int opt, unsigned ss, unsigned rs, unsigned rn, unsigned to, unsigned notify) { return 0x10000003; } /* MACH_SEND_INVALID_DEST */
 int mach_msg_send(void *m) { return 0x10000003; }
 void mach_msg_destroy(void *m) {}
-int mach_port_allocate(unsigned task, unsigned right, unsigned *name) { if (name) *name = 0; return 5; } /* KERN_FAILURE */
-int mach_port_insert_right(unsigned task, unsigned name, unsigned poly, unsigned type) { return 5; }
+/* Mach ports: a name table is enough until something actually receives messages.
+   Names are unique and never reused within a run (see mach_task_self_ = 0x203). */
+static unsigned next_mach_port = 0x1000;
+int mach_port_allocate(unsigned task, unsigned right, unsigned *name) {
+    (void)task; (void)right;
+    if (!name) return 4; /* KERN_INVALID_ARGUMENT */
+    *name = next_mach_port++; return 0;
+}
+int mach_port_insert_right(unsigned task, unsigned name, unsigned poly, unsigned type) { (void)task; (void)name; (void)poly; (void)type; return 0; }
+/* Dead-name notification request: nothing here ever dies, so report "no previous notification". */
+int mach_port_request_notification(unsigned task, unsigned name, unsigned msgid, unsigned sync, unsigned notify, unsigned poly, unsigned *previous) {
+    (void)task; (void)name; (void)msgid; (void)sync; (void)notify; (void)poly;
+    if (previous) *previous = 0;
+    return 0;
+}
 unsigned mig_get_reply_port(void) { return 0; }
 void mig_put_reply_port(unsigned p) {}
 void mig_dealloc_reply_port(unsigned p) {}
@@ -251,10 +264,12 @@ struct mw_os_log _os_log_default, _os_log_disabled, g_os_log_dummy;
 void _scion_os_log_set_class(void *c) { _os_log_default.isa = _os_log_disabled.isa = g_os_log_dummy.isa = c; }
 void *os_log_create(const char *subsystem, const char *category) { return &g_os_log_dummy; }
 _Bool os_log_type_enabled(void *log, uint8_t type) { return 0; }
+_Bool _os_signpost_enabled(void *log) { return 0; }
 void _os_log_impl(void *dso, void *log, uint8_t type, const char *fmt, uint8_t *buf, uint32_t size) {}
 void _os_log_error_impl(void *dso, void *log, uint8_t type, const char *fmt, uint8_t *buf, uint32_t size) {}
 void _os_log_debug_impl(void *dso, void *log, uint8_t type, const char *fmt, uint8_t *buf, uint32_t size) {}
 void _os_log_fault_impl(void *dso, void *log, uint8_t type, const char *fmt, uint8_t *buf, uint32_t size) {}
+void _os_log_with_args(void *log, uint8_t type, const char *fmt, void *args, void *addr) {}
 char *xar_get_safe_path(void *f) { return 0; }
 
 /* ---------------- Carbon events and global hot keys: accepted, never fired
@@ -299,3 +314,16 @@ const void *LSSharedFileListItemCopyResolvedURL(void *item, uint32_t flags, void
 int LSSharedFileListItemRemove(void *list, void *item) { return -50; }
 const void *LSCopyDefaultRoleHandlerForContentType(const void *type, uint32_t role) { return 0; }
 const void *LSCopyDefaultHandlerForURLScheme(const void *scheme) { return 0; }
+
+/* ---------------- Launch Services template app proxy: no template application ---------------- */
+int _LSTemplateProxyApplicationInitialize(void *a, void *b, void *c, void *d) { return 0; }
+int _LSTemplateProxyApplicationGetApplicationInformation(void **url, void *b, void *c, void *d, void **err) { if (url) *url = 0; if (err) *err = 0; return 0; }
+
+/* ---------------- Security: code sign status ---------------- */
+/* bit 26 = platform binary; CS_VALID = 1. We are a valid signature but not a platform binary. */
+unsigned int SecTaskGetCodeSignStatus(void *task) { (void)task; return 1; }
+
+/* ---------------- kdebug: no kernel tracing here ---------------- */
+int kdebug_trace(unsigned int code, ...) { (void)code; return 0; }
+int kdebug_trace64(unsigned int code, unsigned long a, unsigned long b, unsigned long c, unsigned long d) { (void)code; (void)a; (void)b; (void)c; (void)d; return 0; }
+unsigned long kdebug_trace_string(unsigned int debugid, unsigned long strid, const char *str) { (void)debugid; (void)strid; (void)str; return 0; }

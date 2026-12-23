@@ -30,6 +30,7 @@ static inline bool cas128(uint64_t a, uint64_t &lo, uint64_t &hi, uint64_t nlo, 
 #endif
 }
 uint32_t *g_arm_thunks;
+uint64_t g_return0_stub;
 static Dynarmic::ExclusiveMonitor *g_monitor;
 /* translated code shared by the threads' JITs (a block one thread has compiled is copied by the others) and kept on
  * disk for the next run of the same program, in <cache>/scion/jit/<hash of its path>.bin.
@@ -218,8 +219,46 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
            signs, so adding, checking or stripping a signature leaves the value as it is (clang emits XPACI for
            __builtin_return_address on Apple targets) */
         if ((insn & 0xffff0000) == 0xdac10000 && ((insn >> 10) & 0x3f) <= 0x11) { jit->SetPC(pc + 4); return; }
+        if (pauth(pc, insn)) return;
         fprintf(stderr, "scion: unsupported arm64 instruction %08x at pc=%llx\n", rd<uint32_t>(pc), (unsigned long long)pc);
         hc_exit(126, 0, 0, 0, 0, 0);
+    }
+    /* ARMv8.3 pointer-auth branches, returns and loads: dynarmic doesn't decode them. No signature is ever
+       created on this path (the register-form PAC/AUT above are no-ops), so authentication has nothing to
+       check: do the underlying operation on the raw pointer. */
+    bool pauth(uint64_t pc, uint32_t i) {
+        if ((i & 0xFFFFFBFF) == 0xD65F0BFF) { /* RETAA/RETAB: return */
+            jit->SetPC(jit->GetRegister(30));
+            return true;
+        }
+        if ((i & 0xFEFFF800) == 0xD61F0800) { /* BRAA/BRAB/BRAAZ/BRABZ: branch */
+            jit->SetPC(reg((i >> 5) & 31));
+            return true;
+        }
+        if ((i & 0xFEFFF800) == 0xD63F0800) { /* BLRAA/BLRAB/BLRAAZ/BLRABZ: call (LR = pc+4 first) */
+            uint64_t target = reg((i >> 5) & 31);
+            jit->SetRegister(30, pc + 4);
+            jit->SetPC(target);
+            return true;
+        }
+        if ((i & 0xFF200400) == 0xF8200400) { /* LDRAA/LDRAB: 64-bit load, pre-index if bit 11 */
+            int     rn  = (i >> 5) & 31, rt = i & 31;
+            int64_t imm = (int64_t)((((i >> 22) & 1) << 9) | ((i >> 12) & 0x1FF));
+            imm         = (imm << 54) >> 54; /* 10-bit signed, scaled by 8 */
+            uint64_t addr = (rn == 31 ? jit->GetSP() : jit->GetRegister(rn)) + imm * 8;
+            uint64_t v    = rd<uint64_t>(addr);
+            if (faulted) { jit->SetPC(pc); return true; }
+            if ((i >> 11) & 1) { if (rn == 31) jit->SetSP(addr); else jit->SetRegister(rn, addr); }
+            setreg(rt, v);
+            jit->SetPC(pc + 4);
+            return true;
+        }
+        if ((i & 0xFFE0FC00) == 0x9AC03000) { /* PACGA: its result is only ever a signature; 0 composes with pointer arithmetic */
+            setreg(i & 31, 0);
+            jit->SetPC(pc + 4);
+            return true;
+        }
+        return false;
     }
     /* ARMv8.1 LSE atomics (Apple Silicon code uses them everywhere; dynarmic only knows v8.0 LL/SC).
      * Executed here with host atomics: guest VA == host VA. */
@@ -346,9 +385,47 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
     void AddTicks(uint64_t) override {}
     uint64_t GetTicksRemaining() override { return 1ull << 40; }
     uint64_t GetCNTPCT() override { return (uint64_t)hc_clock(1, 0, 0, 0, 0, 0) / 41; /* ~24 MHz like Apple */ }
+    /* debugging: who called exit()? SCION_EXIT_DUMP=1 prints the guest registers and the
+       x29 frame chain at the exit hostcall (read-only, never faults the run) */
+    void exit_dump() {
+        fprintf(stderr, "scion: exit hostcall x0=%llx pc=%llx lr=%llx sp=%llx fp=%llx\n",
+                (unsigned long long)jit->GetRegister(0), (unsigned long long)jit->GetPC(),
+                (unsigned long long)jit->GetRegister(30), (unsigned long long)jit->GetSP(),
+                (unsigned long long)jit->GetRegister(29));
+        for (int i = 0; i <= 30; i++) {
+            if (!(i % 8)) fprintf(stderr, "  regs%s", i ? "" : "");
+            fprintf(stderr, " x%d=%llx", i, (unsigned long long)jit->GetRegister(i));
+            if (i % 8 == 7 || i == 30) fprintf(stderr, "\n");
+        }
+        uint64_t lr = jit->GetRegister(30);
+        for (int k = 4; k >= 1; k--) { /* the call that reached the stub */
+            uint64_t a = arm64_translate(lr - 4 * k);
+            if (!valid(a, 4, false)) continue;
+            uint32_t w; memcpy(&w, (void *)a, 4);
+            fprintf(stderr, "  insn %llx: %08x\n", (unsigned long long)(lr - 4 * k), w);
+        }
+        uint64_t a0 = arm64_translate(jit->GetRegister(0));
+        if (valid(a0, 16, false)) {
+            unsigned char b[16]; memcpy(b, (void *)a0, sizeof b);
+            int printable = 1;
+            for (int i = 0; i < 16 && b[i]; i++) if (b[i] < 0x20 || b[i] > 0x7e) printable = 0;
+            fprintf(stderr, "  [x0] %016llx %016llx%s", (unsigned long long)a0,
+                    ((unsigned long long *)b)[0], printable ? " \"" : "\n");
+            if (printable) { fprintf(stderr, "%.16s\"\n", b); }
+        }
+        for (uint64_t fp = jit->GetRegister(29); fp;) {
+            uint64_t a = arm64_translate(fp);
+            if (!valid(a, 16, false)) break;
+            uint64_t next, lr; memcpy(&next, (void *)a, 8); memcpy(&lr, (void *)(a + 8), 8);
+            fprintf(stderr, "  frame fp=%llx lr=%llx\n", (unsigned long long)fp, (unsigned long long)lr);
+            if (next <= fp || (next & 0xf)) break;
+            fp = next;
+        }
+    }
     void CallSVC(uint32_t n) override {
         if (n == HC_COUNT + 1) { sigreturn(); return; }
         if (n >= HC_COUNT) { jit->HaltExecution(); return; } /* return-from-entry trap */
+        if (n == HC_exit && getenv("SCION_EXIT_DUMP")) exit_dump();
         A a[6]; for (int i = 0; i < 6; i++) a[i] = (A)jit->GetRegister(i);
         in_hostcall = true;     /* a suspender reads our registers (snapshot on demand) while we block */
         A r = g_hc[n](a[0], a[1], a[2], a[3], a[4], a[5]);
@@ -372,6 +449,19 @@ void ArmEnv::deliver(int sig, int code, uint64_t addr) {
     if (a.handler <= 1) {
         if (dsig_default_ignored(sig) || (a.handler == 1 && sig != D_SIGSEGV && sig != D_SIGBUS)) return;
         fprintf(stderr, "scion: signal %d (pc=%llx addr=%llx)\n", sig, (unsigned long long)jit->GetPC(), (unsigned long long)addr);
+        if (getenv("SCION_CRASH_REGS")) { /* debugging: guest register file and x29 frame chain at the fault */
+            fprintf(stderr, "scion: crash regs sp=%llx pstate=%x", (unsigned long long)jit->GetSP(), (unsigned)jit->GetPstate());
+            for (int i = 0; i <= 30; i++) fprintf(stderr, " x%d=%llx", i, (unsigned long long)jit->GetRegister(i));
+            fprintf(stderr, "\n");
+            for (uint64_t fp = jit->GetRegister(29); fp;) {
+                uint64_t a = arm64_translate(fp);
+                if (!valid(a, 16, false)) break;
+                uint64_t next, lr; memcpy(&next, (void *)a, 8); memcpy(&lr, (void *)(a + 8), 8);
+                fprintf(stderr, "  frame fp=%llx lr=%llx\n", (unsigned long long)fp, (unsigned long long)lr);
+                if (next <= fp || (next & 0xf)) break;
+                fp = next;
+            }
+        }
         hc_exit(128 + sig, 0, 0, 0, 0, 0);
     }
     uint64_t cur = jit->GetSP();
@@ -543,6 +633,10 @@ void arm64_init(const std::string &main_path) {
 #endif
     g_arm_thunks = (uint32_t *)image_alloc(0, 4096);
     for (uint32_t i = 0; i <= HC_COUNT + 1; i++) { g_arm_thunks[2 * i] = 0xD4000001u | (i << 5); g_arm_thunks[2 * i + 1] = 0xD65F03C0u; }
+    /* one more thunk, past the hostcall ones: mov x0, #0; ret (an unimplemented predicate answers false) */
+    g_return0_stub = (uint64_t)(g_arm_thunks + 2 * (HC_COUNT + 2));
+    g_arm_thunks[2 * (HC_COUNT + 2)] = 0xD2800000u;
+    g_arm_thunks[2 * (HC_COUNT + 2) + 1] = 0xD65F03C0u;
 }
 
 int arm64_thread_ctl(struct gthread *t, int op, int flavor, void *state);

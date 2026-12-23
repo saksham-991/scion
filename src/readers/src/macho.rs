@@ -386,7 +386,12 @@ pub fn chained(im: &mut Image, fx: &[u8], resolve: &mut Resolve) -> Result<(), E
         let si = starts + off as usize;
         let (page_size, fmt, seg_off, npages) = (u16_at(fx, si + 4).unwrap_or(0), u16_at(fx, si + 6).unwrap_or(0), u64_at(fx, si + 8).unwrap_or(0), u16_at(fx, si + 20).unwrap_or(0));
         if !inside(u64::from(starts_off) + u64::from(off) + 22, u64::from(npages) * 2, size) { return Err(c"bad chained page starts"); }
-        if fmt != 2 && fmt != 6 { return Err(c"unsupported chained fixups format (arm64e?)"); }
+        /* pointer formats: 2 = DYLD_CHAINED_PTR_64 (target is a vmaddr), 6 = _64_OFFSET (target is a vm
+           offset from the mach header), 1/9/12 = the arm64e ones (DYLD_CHAINED_PTR_ARM64E, _USERLAND,
+           _USERLAND24). The guest's PAC instructions are no-ops, so an authenticated pointer is just its
+           target address; the arm64e bind ordinal is 16 bits (24 for USERLAND24) and its addend 19. */
+        if !matches!(fmt, 1 | 2 | 6 | 9 | 12) { return Err(c"unsupported chained fixups format"); }
+        let arm64e = matches!(fmt, 1 | 9 | 12);
         let seg_base = im.mh_rt.wrapping_add(seg_off); /* segment_offset is relative to the mach header */
         for pg in 0..npages as usize {
             let start = u16_at(fx, si + 22 + pg * 2).unwrap_or(0xffff);
@@ -397,17 +402,25 @@ pub fn chained(im: &mut Image, fx: &[u8], resolve: &mut Resolve) -> Result<(), E
                 if im.mem.len() < 8 || off > (im.mem.len() - 8) as u64 || loc & 3 != 0 { return Err(c"chained fixup outside the image"); }
                 let at = off as usize;
                 let v = im.get(at);
-                let next = v >> 51 & 0xfff;
-                if v >> 63 != 0 { /* bind */
-                    let (o, add) = ((v & 0xff_ffff) as usize, (v >> 24 & 0xff) as i64);
+                let auth = arm64e && v >> 63 != 0;
+                let isbind = if arm64e { v >> 62 & 1 != 0 } else { v >> 63 != 0 };
+                let next = if arm64e { v >> 51 & 0x7ff } else { v >> 51 & 0xfff };
+                if isbind { /* bind */
+                    let o = if arm64e && fmt != 12 { (v & 0xffff) as usize } else { (v & 0xff_ffff) as usize };
+                    let add = if arm64e { if auth { 0 } else { (((v >> 32) & 0x7_ffff) << 45) as i64 >> 45 } } else { (v >> 24 & 0xff) as i64 };
                     let &(t, addend) = targets.get(o).ok_or(c"chained bind to an unknown import")?;
                     im.put(at, if t != 0 { t.wrapping_add(addend as u64).wrapping_add(add as u64) } else { 0 });
+                } else if arm64e { /* rebase: the target is a vm offset from the mach header (format 1's
+                                      unauth rebases are vmaddrs); auth pointers are resolved to their raw
+                                      target because the guest's PAC is a no-op */
+                    let (target, high8) = if auth { (v & 0xffff_ffff, 0) } else { (v & 0x7ff_ffff_ffff, v >> 43 & 0xff) };
+                    im.put(at, (if auth || fmt != 1 { im.mh_rt.wrapping_add(target) } else { target.wrapping_add(im.slide as u64) }) | high8 << 56);
                 } else { /* rebase */
                     let (target, high8) = (v & 0xf_ffff_ffff, v >> 36 & 0xff);
                     im.put(at, (if fmt == 6 { im.mh_rt.wrapping_add(target) } else { target.wrapping_add(im.slide as u64) }) | high8 << 56);
                 }
                 if next == 0 { break; }
-                loc = loc.wrapping_add(next * 4);
+                loc = loc.wrapping_add(next * if arm64e { 8 } else { 4 });
             }
         }
     }

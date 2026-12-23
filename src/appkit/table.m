@@ -72,6 +72,7 @@
 @end
 
 /* ======================================================================= NSScroller */
+NSNotificationName const NSPreferredScrollerStyleDidChangeNotification = @"NSPreferredScrollerStyleDidChangeNotification";
 @implementation NSScroller { NSScrollerPart _hit; CGFloat _grab; }
 + (CGFloat)scrollerWidthForControlSize:(NSControlSize)s scrollerStyle:(NSScrollerStyle)st { return st == NSScrollerStyleOverlay ? 11 : 15; }
 + (CGFloat)scrollerWidth { return 15; }

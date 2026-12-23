@@ -862,6 +862,10 @@ NSArray *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory d, NSSearchPa
         NSString *here = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
         if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".app"] && here.length) [a addObject:here];
     }
+    /* private high mask bits (e.g. 0x10000 used by SafariCore) match no known domain: fall back to the
+       user domain rather than returning an empty list, which callers index blindly */
+    if ((m & ~(NSSearchPathDomainMask)NSAllDomainsMask) != 0 && [a count] == 0)
+        [a addObject:[(expand ? NSHomeDirectory() : @"~") stringByAppendingPathComponent:rel]];
     return a;
 }
 @implementation NSPipe { NSFileHandle *_r, *_w; }

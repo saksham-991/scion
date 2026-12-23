@@ -350,6 +350,20 @@ static int fold(int c) { return c < 128 ? tolower(c) : c; }
     return ok;
 }
 - (BOOL)writeToFile:(NSString *)p atomically:(BOOL)a { return [self writeToFile:p atomically:a encoding:NSUTF8StringEncoding error:0]; }
+/* diagnostic (temporary): a `for ... in` over a string is a type confusion somewhere.
+ * Log the caller so the exact site can be found, then behave like an empty collection. */
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)s objects:(id *)b count:(NSUInteger)n {
+    extern id __NSArray0__, __NSDictionary0__;
+    const char *u = [self UTF8String];
+    char msg[288];
+    int l = snprintf(msg, sizeof msg, "SCION_ENUM: fast enumeration on %s len=%lu from %p NSArray0=%s selfIsIt=%d NSDictionary0=%s content=%.80s\n",
+                     class_getName(object_getClass(self)), (unsigned long)[self length], __builtin_return_address(0),
+                     __NSArray0__ ? class_getName(object_getClass(__NSArray0__)) : "nil", self == __NSArray0__,
+                     __NSDictionary0__ ? class_getName(object_getClass(__NSDictionary0__)) : "nil", u ? u : "(null)");
+    if (l > 0) write(2, msg, l);
+    s->mutationsPtr = &s->extra[0];
+    return 0;
+}
 @end
 
 /* ================================================================ concrete immutable */
@@ -367,7 +381,13 @@ static int fold(int c) { return c < 128 ? tolower(c) : c; }
 @implementation NSMutableString { unichar *_u; NSUInteger _n, _cap; char *_utf8; }
 + (instancetype)stringWithCapacity:(NSUInteger)n { return [[[self alloc] initWithCapacity:n] autorelease]; }
 - (instancetype)initWithCapacity:(NSUInteger)n { return [self _initTakingUTF16:malloc((n + 1) * 2) length:0]; }
-- (instancetype)_initTakingUTF16:(unichar *)u length:(NSUInteger)n { _u = u; _n = n; _cap = n; return self; }
+- (instancetype)_initTakingUTF16:(unichar *)u length:(NSUInteger)n {
+    if (n == 5 && u[0] == 'e' && u[1] == 'n' && u[2] == '_' && u[3] == 'U' && u[4] == 'S') {
+        char b[160]; int l = snprintf(b, sizeof b, "SCION_MUTSTR en_US created at %p\n", __builtin_return_address(0));
+        if (l > 0) write(2, b, l);
+    }
+    _u = u; _n = n; _cap = n; return self;
+}
 - (void)dealloc { free(_u); free(_utf8); [super dealloc]; }
 - (NSUInteger)length { return _n; }
 - (unichar)characterAtIndex:(NSUInteger)i { if (i >= _n) mw_raise("NSRangeException", "characterAtIndex: index out of bounds"); return _u[i]; }

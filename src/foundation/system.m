@@ -340,6 +340,13 @@ NSString *const NSProcessInfoThermalStateDidChangeNotification = @"NSProcessInfo
 - (NSOperatingSystemVersion)operatingSystemVersion { NSOperatingSystemVersion v = {14, 6, 0}; return v; }
 - (NSString *)operatingSystemVersionString { return @"Version 14.6 (scion)"; }
 - (BOOL)isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)v { return v.majorVersion < 14 || (v.majorVersion == 14 && v.minorVersion <= 6); }
+/* activity tokens are immortal no-ops: App Nap / sudden termination have no meaning here */
+- (id)beginActivityWithOptions:(unsigned long long)options reason:(NSString *)reason {
+    static id token; if (!token) token = [[NSObject alloc] init]; return token;
+}
+- (void)endActivity:(id)activity { }
+- (id)performActivityWithOptions:(unsigned long long)options reason:(NSString *)reason usingBlock:(void (^)(void))block { block(); return nil; }
+- (void)performExpiringActivityWithReason:(NSString *)reason usingBlock:(void (^)(BOOL expired))block { block(NO); }
 @end
 
 /* ================================================================ NSFileManager */
@@ -502,6 +509,7 @@ void mw_foundation_load(void) {
     objc_setUncaughtExceptionHandler(foundation_uncaught);
     { extern void mw_runloop_setup(void); mw_runloop_setup(); }
     __NSArray0__ = [[NSArray alloc] init]; __NSDictionary0__ = [[NSDictionary alloc] init];
+    { char b[200]; int n = snprintf(b, sizeof b, "SCION_LOAD: NSArray0=%s NSDictionary0=%s\n", class_getName(object_getClass(__NSArray0__)), class_getName(object_getClass(__NSDictionary0__))); if (n > 0) write(2, b, n); }
     { extern void mw_cf_booleans(void); mw_cf_booleans(); }
     pthread_key_create(&thread_key, 0);
     main_thread = [thread_obj() retain];

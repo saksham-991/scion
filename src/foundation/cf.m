@@ -8,6 +8,94 @@
 
 NSStringEncoding ns_encoding(CFStringEncoding e); /* swift.m */
 const CFAllocatorRef kCFAllocatorDefault = 0;
+/* weak CloudKit constants SafariCore imports: CloudKit is not shipped here, so provide harmless values */
+NSString *const CKErrorDomain = @"CKErrorDomain";
+NSString *const CKContainerIDKey = @"CKContainerID";
+NSString *const CKCurrentUserDefaultName = @"default";
+NSString *const CKErrorRetryAfterKey = @"CKErrorRetryAfter";
+NSString *const CKErrorUserDidResetEncryptedDataKey = @"CKErrorUserDidResetEncryptedData";
+NSString *const CKPartialErrorsByItemIDKey = @"CKPartialErrorsByItemID";
+NSString *const CKRequestUUID = @"CKRequestUUID";
+NSString *const CKUnderlyingFunctionErrorKey = @"CKUnderlyingFunctionError";
+NSString *const CKAccountChangedNotification = @"CKAccountChanged";
+NSString *const APP_SANDBOX_READ_WRITE = @"sandbox-extension:read-write"; /* strong data import of SafariCore */
+NSString *const CONTAINER_PERSONA_PRIMARY = @"1";                 /* strong data import of SafariCore */
+/* CoreFoundation private bundle keys imported by SafariCore: strong imports, so a missing
+   definition leaves the exit thunk in a data slot and crashes when dereferenced */
+const CFStringRef _kCFBundleShortVersionStringKey = CFSTR("CFBundleShortVersionString");
+const CFStringRef _kCFBundleDisplayNameKey = CFSTR("CFBundleDisplayName");
+/* Darwin paths (/System/...) live under the main bundle's root on this host; if the path still does
+   not exist, match a loaded image by name (frameworks load from symlinks elsewhere in the tree) */
+static NSString *mw_host_path(NSString *p) {
+    if (!p) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *cand = p;
+    NSString *mb = [[NSBundle mainBundle] bundlePath];
+    NSRange sys = [mb rangeOfString:@"/System/"];
+    if (sys.location != NSNotFound && [p hasPrefix:@"/System/"])
+        cand = [[mb substringToIndex:sys.location] stringByAppendingString:p];
+    if ([fm fileExistsAtPath:cand]) return cand;
+    NSString *want = [p lastPathComponent];
+    if ([want hasSuffix:@".framework"]) want = [want stringByDeletingPathExtension];
+    extern uint32_t _dyld_image_count(void);
+    extern const char *_dyld_get_image_name(uint32_t);
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (!nm) continue;
+        NSString *ip = [NSString stringWithUTF8String:nm];
+        if ([[[ip lastPathComponent] stringByDeletingPathExtension] isEqualToString:want]) return ip;
+    }
+    return cand;
+}
+CFURLRef _CFBundleCopyBundleURLForExecutableURL(CFURLRef url) {
+    NSString *p = [(NSURL *)url path], *hp = mw_host_path(p);
+    NSBundle *b = hp ? [NSBundle bundleWithPath:hp] : nil;
+    NSURL *u = [b bundleURL];
+    if (getenv("SCION_BUNDLE_LOG")) { char buf[1024]; int n = snprintf(buf, sizeof buf, "SCION_BUNDLE: execURL path=%s host=%s b=%p url=%p\n", p ? [p UTF8String] : "(nil)", hp ? [hp UTF8String] : "(nil)", b, u); extern long write(int, const void *, unsigned long); if (n > 0) write(2, buf, (unsigned long)n); }
+    return (CFURLRef)[u copy];
+}
+CFURLRef _CFBundleCopyFrameworkURLForExecutablePath(CFStringRef path) {
+    NSString *hp = mw_host_path((NSString *)path);
+    NSBundle *b = hp ? [NSBundle bundleWithPath:hp] : nil;
+    NSURL *u = [b bundleURL];
+    if (getenv("SCION_BUNDLE_LOG")) { char buf[1024]; int n = snprintf(buf, sizeof buf, "SCION_BUNDLE: fwPath in=%s host=%s b=%p url=%p\n", path ? [(NSString *)path UTF8String] : "(nil)", hp ? [hp UTF8String] : "(nil)", b, u); extern long write(int, const void *, unsigned long); if (n > 0) write(2, buf, (unsigned long)n); }
+    return (CFURLRef)[u copy];
+}
+/* Security framework query constants (all CFStringRef); Security.framework is not shipped. Values are the
+   customary ones - only self-consistency matters while no real keychain exists, but use the known strings. */
+const CFStringRef kSecClass = CFSTR("class");
+const CFStringRef kSecClassGenericPassword = CFSTR("genp");
+const CFStringRef kSecClassInternetPassword = CFSTR("inet");
+const CFStringRef kSecClassKey = CFSTR("keys");
+const CFStringRef kSecAttrAccount = CFSTR("acct");
+const CFStringRef kSecAttrService = CFSTR("svce");
+const CFStringRef kSecAttrServer = CFSTR("srvr");
+const CFStringRef kSecAttrAccessGroup = CFSTR("agrp");
+const CFStringRef kSecAttrSynchronizable = CFSTR("sync");
+const CFStringRef kSecAttrAccessible = CFSTR("pdmn");
+const CFStringRef kSecAttrAccessControl = CFSTR("accc");
+const CFStringRef kSecAttrSharingGroup = CFSTR("shgp");
+const CFStringRef kSecValueData = CFSTR("v_Data");
+const CFStringRef kSecValuePersistentRef = CFSTR("v_PersistentRef");
+const CFStringRef kSecReturnData = CFSTR("r_Data");
+const CFStringRef kSecReturnRef = CFSTR("r_Ref");
+const CFStringRef kSecReturnPersistentRef = CFSTR("r_PersistentRef");
+const CFStringRef kSecMatchLimit = CFSTR("m_Limit");
+const CFStringRef kSecMatchLimitAll = CFSTR("m_LimitAll");
+const CFStringRef kSecUseDataProtectionKeychain = CFSTR("u_DataProtectionKeychain");
+/* weak data constants the council ranked as next-dereferenced (X14, AC41): provide them now */
+const CFStringRef kLXLexiconLocaleKey = CFSTR("Locale");
+const CFStringRef kTCCServiceCamera = CFSTR("kTCCServiceCamera");
+const CFStringRef kTCCServiceMicrophone = CFSTR("kTCCServiceMicrophone");
+const CFStringRef kTCCServiceScreenCapture = CFSTR("kTCCServiceScreenCapture");
+const CFStringRef kTCCServiceSpeechRecognition = CFSTR("kTCCServiceSpeechRecognition");
+const CFStringRef _SWCServiceTypeWebCredentials = CFSTR("com.apple.SharedWebCredentials");
+const CFStringRef ACAccountStoreDidChangeNotification = CFSTR("ACAccountStoreDidChangeNotification"); /* Accounts framework */
+NSString *stringForCKErrorCode(long code) { return [NSString stringWithFormat:@"CloudKit error %ld", code]; }
+/* allocators are opaque handles here: memory always comes from the process malloc */
+CFAllocatorRef CFAllocatorCreate(CFAllocatorRef a, void *ctx) { static int dummy; return (CFAllocatorRef)&dummy; }
+void *CFAllocatorAllocate(CFAllocatorRef a, CFIndex size, CFOptionFlags hint) { return malloc((size_t)size); }
+void CFAllocatorDeallocate(CFAllocatorRef a, void *p) { free(p); }
 const double kCFCoreFoundationVersionNumber = 1953.3; /* macOS 13-era */
 const CFStringRef kCFBundleIdentifierKey = CFSTR("CFBundleIdentifier"), kCFBundleNameKey = CFSTR("CFBundleName"),
     kCFBundleVersionKey = CFSTR("CFBundleVersion"), kCFBundleExecutableKey = CFSTR("CFBundleExecutable"),
@@ -127,6 +215,19 @@ NSStringEncoding CFStringConvertEncodingToNSStringEncoding(CFStringEncoding e) {
 }
 CFStringRef CFStringGetNameOfEncoding(CFStringEncoding e) { return (CFStringRef)[NSString localizedNameOfStringEncoding:CFStringConvertEncodingToNSStringEncoding(e)]; }
 const char *CFStringGetCStringPtr(CFStringRef s, CFStringEncoding e) { return NULL; } /* allowed: callers fall back to CFStringGetCString */
+CFIndex CFStringGetLength(CFStringRef s) { return s ? (CFIndex)[(NSString *)s length] : 0; }
+CFStringRef CFStringCreateWithCStringNoCopy(CFAllocatorRef a, const char *s, CFStringEncoding e, CFAllocatorRef del) {
+    return s ? (CFStringRef)[[NSString alloc] initWithCString:s encoding:ns_encoding(e)] : NULL;
+}
+CFIndex CFStringGetBytes(CFStringRef s, CFRange r, CFStringEncoding e, UInt8 loss, Boolean ext, UInt8 *buf, CFIndex max, CFIndex *used) {
+    NSString *sub = [(NSString *)s substringWithRange:NSMakeRange((NSUInteger)r.location, (NSUInteger)r.length)];
+    NSData *d = [sub dataUsingEncoding:ns_encoding(e)];
+    NSUInteger n = d ? [d length] : 0;
+    if (n > (NSUInteger)max) n = (NSUInteger)max;
+    if (buf && n) memcpy(buf, [d bytes], n);
+    if (used) *used = (CFIndex)n;
+    return (CFIndex)n; /* bytes written, what WTF::String expects */
+}
 Boolean CFStringGetCString(CFStringRef s, char *buf, CFIndex n, CFStringEncoding e) {
     return [(NSString *)s getCString:buf maxLength:(NSUInteger)n encoding:ns_encoding(e)];
 }
@@ -261,3 +362,49 @@ void CFAttributedStringReplaceAttributedString(CFMutableAttributedStringRef s, C
 }
 void CFAttributedStringBeginEditing(CFMutableAttributedStringRef s) { [MAS(s) beginEditing]; }
 void CFAttributedStringEndEditing(CFMutableAttributedStringRef s) { [MAS(s) endEditing]; }
+
+/* TextInputSources keys Safari reads as data (there is no TextInputSources framework here) */
+const void *kTISCategoryKeyboardInputSource = @"TISCategoryKeyboardInputSource";
+const void *kTISPropertyInputSourceCategory = @"TISPropertyInputSourceCategory";
+const void *kTISPropertyInputSourceIsInvisible = @"TISPropertyInputSourceIsInvisible";
+const void *kTISPropertyIntendedLanguage = @"TISPropertyIntendedLanguage";
+const void *kTISPropertyInputSourceLanguages = @"TISPropertyInputSourceLanguages";
+/* No TextInputSources framework here: no input sources, and no properties for one */
+CFArrayRef TISCreateInputSourceList(CFDictionaryRef properties, Boolean includeAllInstalled) { (void)properties; (void)includeAllInstalled; return (CFArrayRef)@[]; }
+CFTypeRef TISGetInputSourceProperty(CFTypeRef source, CFStringRef propertyKey) { (void)source; (void)propertyKey; return NULL; }
+/* Web search provider info keys (normally CFNetwork/WebServices data constants) */
+const void *kCFWebServicesProviderDefaultDisplayNameKey = @"WebServicesProviderDefaultDisplayName";
+const void *kCFWebServicesProviderIdentifierKey = @"WebServicesProviderIdentifier";
+/* CoreGraphics geometry needed before AppKit loads (AppKit aliases CoreGraphics here):
+ * Safari binds these at load time, so they must exist in an always-loaded image. */
+bool CGRectIsNull(CGRect r) { return r.origin.x == __builtin_inf() || r.origin.y == __builtin_inf(); }
+bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef d, CGRect *r) {
+    if (!d || !r) return false;
+    NSDictionary *dict = (NSDictionary *)d;
+    NSNumber *x = [dict objectForKey:@"X"], *y = [dict objectForKey:@"Y"];
+    NSNumber *w = [dict objectForKey:@"Width"], *h = [dict objectForKey:@"Height"];
+    if (!x || !y || !w || !h) return false;
+    r->origin.x = [x doubleValue]; r->origin.y = [y doubleValue];
+    r->size.width = [w doubleValue]; r->size.height = [h doubleValue];
+    return true;
+}
+
+/* The single-underscore spelling of private CF constants Safari also imports
+ * (the __kCF* variants above are the double-underscore spelling of the same data) */
+const void *kCFBundleDisplayNameKey = @"CFBundleDisplayName";
+const void *kCFBundleIconFileKey = @"CFBundleIconFile";
+const void *kCFBundlePackageTypeKey = @"CFBundlePackageType";
+const void *kCFBundleShortVersionStringKey = @"CFBundleShortVersionString";
+const void *kCFBundleSupportedPlatformsKey = @"CFBundleSupportedPlatforms";
+const void *kCFBundleURLSchemesKey = @"CFBundleURLSchemes";
+const void *kCFBundleURLTypesKey = @"CFBundleURLTypes";
+const void *kCFErrorDomainCFNetwork = @"kCFErrorDomainCFNetwork";
+const void *kCFStreamErrorCodeKey = @"kCFStreamErrorCodeKey";
+const void *kCFUserNotificationAlertHeaderKey = @"AlertHeader";
+const void *kCFUserNotificationAlertMessageKey = @"AlertMessage";
+const void *kCFUserNotificationAlternateButtonTitleKey = @"AlternateButtonTitle";
+const void *kCFUserNotificationDefaultButtonTitleKey = @"DefaultButtonTitle";
+const void *kCFUserNotificationIconURLKey = @"IconURL";
+const void *kCFUserNotificationOtherButtonTitleKey = @"OtherButtonTitle";
+/* a CFTimeInterval global, not a pointer: code loads it with `ldr d0, [x8]` */
+const double kCFAbsoluteTimeIntervalSince1970 = 978307200.0;

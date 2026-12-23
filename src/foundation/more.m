@@ -376,6 +376,15 @@ id _objc_rootAllocWithZone(Class, void *);
 @end
 
 /* ======================================================================= NSUndoManager */
+/* NSSpellChecker change notifications: WebKit data-imports these and derives them (double
+ * dereference), so a missing one turns into stub code bytes and crashes objc_msgSend. */
+NSString *const NSSpellCheckerDidChangeAutomaticTextReplacementNotification = @"NSSpellCheckerDidChangeAutomaticTextReplacementNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticDashSubstitutionNotification = @"NSSpellCheckerDidChangeAutomaticDashSubstitutionNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticQuoteSubstitutionNotification = @"NSSpellCheckerDidChangeAutomaticQuoteSubstitutionNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticSpellingCorrectionNotification = @"NSSpellCheckerDidChangeAutomaticSpellingCorrectionNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticTextCompletionNotification = @"NSSpellCheckerDidChangeAutomaticTextCompletionNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticCapitalizationNotification = @"NSSpellCheckerDidChangeAutomaticCapitalizationNotification";
+NSString *const NSSpellCheckerDidChangeAutomaticPeriodSubstitutionNotification = @"NSSpellCheckerDidChangeAutomaticPeriodSubstitutionNotification";
 NSString *const NSUndoManagerCheckpointNotification = @"NSUndoManagerCheckpointNotification",
     *const NSUndoManagerWillUndoChangeNotification = @"NSUndoManagerWillUndoChangeNotification",
     *const NSUndoManagerWillRedoChangeNotification = @"NSUndoManagerWillRedoChangeNotification",
@@ -975,10 +984,13 @@ static NSURLCache *g_url_cache;
 @end
 
 /* ======================================================================= URL loading: requests, responses, URLSession */
+static NSTimeInterval default_request_timeout = 60;
 @implementation NSURLRequest { @protected NSURL *_url; NSString *_method; NSMutableDictionary *_headers; NSData *_body; NSTimeInterval _timeout; NSURLRequestCachePolicy _policy; BOOL _noCookies; }
++ (void)setDefaultTimeoutInterval:(NSTimeInterval)t { default_request_timeout = t; }
++ (NSTimeInterval)defaultTimeoutInterval { return default_request_timeout; }
 + (instancetype)requestWithURL:(NSURL *)u { return [[[self alloc] initWithURL:u] autorelease]; }
 + (instancetype)requestWithURL:(NSURL *)u cachePolicy:(NSURLRequestCachePolicy)p timeoutInterval:(NSTimeInterval)t { return [[[self alloc] initWithURL:u cachePolicy:p timeoutInterval:t] autorelease]; }
-- (instancetype)initWithURL:(NSURL *)u { return [self initWithURL:u cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:60]; }
+- (instancetype)initWithURL:(NSURL *)u { return [self initWithURL:u cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:default_request_timeout]; }
 - (instancetype)initWithURL:(NSURL *)u cachePolicy:(NSURLRequestCachePolicy)p timeoutInterval:(NSTimeInterval)t {
     _url = [u copy]; _method = @"GET"; _headers = [[NSMutableDictionary alloc] init]; _timeout = t; _policy = p; return self;
 }

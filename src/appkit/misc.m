@@ -478,6 +478,22 @@ NSString *const NSMultipleValuesPlaceholderBindingOption = @"NSMultipleValuesPla
 NSString *const NSAccessibilityAnnouncementKey = @"AXAnnouncementKey", *const NSAccessibilityPriorityKey = @"AXPriorityKey",
     *const NSAccessibilityAnnouncementRequestedNotification = @"AXAnnouncementRequested", *const NSAccessibilityButtonRole = @"AXButton";
 void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *n, NSDictionary *info) {}
+/* The NSAccessibility informal protocol lives on NSObject in AppKit; without it any
+ * AX query of an app/window object dies with an unrecognized selector. Defaults: nothing. */
+@implementation NSObject (MWAccessibility)
+- (id)accessibilityAttributeValue:(NSString *)attribute { return nil; }
+- (NSArray *)accessibilityAttributeNames { return [NSArray array]; }
+- (BOOL)accessibilityIsAttributeSettable:(NSString *)attribute { return NO; }
+- (void)accessibilitySetValue:(id)value forAttribute:(NSString *)attribute {}
+- (NSArray *)accessibilityParameterizedAttributeNames { return [NSArray array]; }
+- (id)accessibilityParameterizedAttributeValue:(NSString *)attribute forParameter:(id)parameter { return nil; }
+- (NSArray *)accessibilityActionNames { return [NSArray array]; }
+- (void)accessibilityPerformAction:(NSString *)action {}
+- (NSString *)accessibilityActionDescription:(NSString *)action { return nil; }
+- (BOOL)accessibilityIsIgnored { return YES; }
+- (id)accessibilityFocusedUIElement { return nil; }
+- (id)accessibilityHitTest:(NSPoint)point { return nil; }
+@end
 
 /* NSDictionaryOfVariableBindings(a, b) -> @{@"a": a, @"b": b} */
 NSDictionary *_NSDictionaryOfVariableBindings(NSString *names, id first, ...) {

@@ -24,6 +24,7 @@
 #include <ucontext.h>
 #include <pthread.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <poll.h>
 #include <sched.h>
 #include <time.h>
@@ -121,6 +122,24 @@ HC hc_stat(A dirfd, A path, A stp, A flags, A, A) {
     return 0;
 }
 HC hc_dup(A fd, A want, A, A, A, A) { return chk(want < 0 ? dup((int)fd) : dup2((int)fd, (int)want)); }
+/* advisory locks: op 0 = fcntl(F_GETLK/F_SETLK/F_SETLKW with a Darwin struct flock), op 1 = flock */
+HC hc_flock(A op, A fd, A cmd, A flp, A, A) {
+    if (op == 1) return chk(flock((int)fd, (int)cmd));
+    struct dflock { int64_t start, len; int32_t pid; int16_t type, whence; };   /* Darwin layout */
+    struct dflock *g = (struct dflock *)G(flp);
+    if (!g) return -D_EINVAL;
+    struct flock l;
+    memset(&l, 0, sizeof l);
+    l.l_start = g->start; l.l_len = g->len; l.l_pid = g->pid; l.l_whence = g->whence;
+    l.l_type = g->type == 1 ? F_RDLCK : g->type == 3 ? F_WRLCK : F_UNLCK;   /* Darwin 1/3/2 -> Linux 0/1/2 */
+    if (fcntl((int)fd, cmd == 7 ? F_GETLK : cmd == 8 ? F_SETLK : F_SETLKW, &l) < 0) return derr();
+    if (cmd == 7) {   /* write the holder's lock back in Darwin layout */
+        g->start = l.l_start; g->len = l.l_len; g->pid = l.l_pid;
+        g->type = l.l_type == F_RDLCK ? 1 : l.l_type == F_WRLCK ? 3 : 2;
+        g->whence = l.l_whence;
+    }
+    return 0;
+}
 HC hc_getcwd(A buf, A size, A, A, A, A) { if (!getcwd((char *)buf, (size_t)size)) return derr(); return (A)strlen((char *)buf); }
 HC hc_mkdir(A path, A mode, A, A, A, A) { return chk(mkdir((const char *)path, mode ? (mode_t)mode : 0777)); }
 HC hc_unlink(A path, A isdir, A dirfd, A, A, A) {

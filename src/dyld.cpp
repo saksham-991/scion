@@ -112,9 +112,25 @@ static uint64_t find_export(Image *im, const std::string &name, int depth = 0) {
  * do not always place a symbol in the same dylib Apple does */
 static uint64_t resolve(Image &im, int ord, const char *name, bool weak = false) {
     Image *target = ord > 0 && ord <= (int)im.deps.size() ? im.deps[ord - 1] : ord == 0 ? &im : ord == -1 ? g_main : nullptr;
-    if (uint64_t v = find_export(target, name)) return v;
-    for (Image *i : g_images) if (i != target) if (uint64_t v = find_export(i, name)) return v;
+    bool log = !strncmp(name, "__CFBundleCopy", 14) || strstr(name, "NSSpellChecker") != nullptr;
+    if (uint64_t v = find_export(target, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, target ? target->path.c_str() : "(none)"); return v; }
+    for (Image *i : g_images) if (i != target) if (uint64_t v = find_export(i, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, i->path.c_str()); return v; }
+    if (log) TRACE("resolve %s ord=%d -> missing\n", name, ord);
     if (weak) { g_missing_weak.insert(name); return 0; } /* weak import not provided: NULL, like dyld */
+    /* predicates that only gate optional work: answer false instead of exiting */
+    if (g_return0_stub && !strcmp(name, "_os_signpost_enabled")) return g_return0_stub;
+    /* CoreFoundation's long tail: answer 0/NULL instead of exiting. Callers null-check CF
+     * results, and a crash at a null dereference names the exact function to implement. */
+    if (g_return0_stub && (!strncmp(name, "_CF", 3) || !strncmp(name, "__CF", 4))) return g_return0_stub;
+    /* private CF constants (_kCF...) are data, never code: a thunk in their slot is
+     * dereferenced as data and yields thunk bytes - NULL is the honest "absent" */
+    if (!strncmp(name, "_kCF", 4) || !strncmp(name, "__kCF", 5)) return 0;
+    /* ObjC class/metaclass imports are data that gets dereferenced as a Class, never called:
+     * a code stub here would be read as a class pointer. NULL makes the ObjC runtime skip it. */
+    if (!strncmp(name, "_OBJC_CLASS_$_", 14) || !strncmp(name, "_OBJC_METACLASS_$_", 18)) {
+        g_missing_weak.insert(name);
+        return 0;
+    }
     g_missing.push_back(name);
     return g_missing_stub;
 }

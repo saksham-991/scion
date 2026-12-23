@@ -146,6 +146,7 @@ extern std::set<std::string> g_missing_weak;
 
 /* ---- arm64 guests (arm64.cpp) ---- */
 extern uint32_t *g_arm_thunks;
+extern uint64_t g_return0_stub; /* mov x0, #0; ret: a missing import that is a predicate */
 void arm64_init(const std::string &main_path);
 void arm64_exit(void); /* process exit */
 uint64_t run_arm64(uint64_t pc, const uint64_t *args, int nargs, uint64_t sp, struct gthread *t);

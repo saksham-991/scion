@@ -218,6 +218,17 @@ static NSString *resolve(NSString *base, NSString *rel) {
 - (instancetype)initWithString:(NSString *)s { return [self initWithString:s relativeToURL:nil]; }
 + (instancetype)URLWithString:(NSString *)s { return [[[self alloc] initWithString:s] autorelease]; }
 + (instancetype)URLWithString:(NSString *)s relativeToURL:(NSURL *)b { return [[[self alloc] initWithString:s relativeToURL:b] autorelease]; }
+/* Safari's private "user typed string" URL heuristic: honor an explicit scheme, else assume https for host-like input */
++ (NSURL *)_lp_URLWithUserTypedString:(NSString *)s relativeToURL:(NSURL *)b {
+    if (![s isKindOfClass:[NSString class]]) return nil;
+    NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![t length]) return nil;
+    NSURL *u = [self URLWithString:t relativeToURL:b];
+    if (u && [u scheme]) return u;
+    if ([t rangeOfString:@"://"].location == NSNotFound && ([t rangeOfString:@"."].location != NSNotFound || [t hasPrefix:@"localhost"]))
+        return [self URLWithString:[@"https://" stringByAppendingString:t]];
+    return u;
+}
 - (instancetype)initWithScheme:(NSString *)sc host:(NSString *)h path:(NSString *)p {
     return [self initWithString:[NSString stringWithFormat:@"%@://%@%@", sc, h ? h : @"", pct_encode(p, [NSCharacterSet URLPathAllowedCharacterSet])]];
 }

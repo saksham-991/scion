@@ -18,6 +18,7 @@ static int32_t g_delta[2];               /* CGGetLastMouseDelta */
 static NSMutableArray *g_monitors;       /* local monitors: [mask, handler] */
 
 /* ======================================================================= screens */
+typedef int NSWindowDepth; /* as in AppKit's NSScreen.h */
 static NSMutableArray *g_screens;
 static CGFloat g_s0 = 1, g_h0 = 768;
 @interface NSScreen () { @public MwScreen _s; NSRect _frame, _visible; CGFloat _scale; } @end
@@ -71,6 +72,10 @@ void mw_screens_changed(void) {
 - (NSTimeInterval)maximumRefreshInterval { return [self minimumRefreshInterval]; }
 - (NSTimeInterval)displayUpdateGranularity { return 0; }
 - (NSEdgeInsets)safeAreaInsets { return NSEdgeInsetsZero; }
+- (NSColorSpace *)colorSpace { return [NSColorSpace sRGBColorSpace]; }
+- (NSWindowDepth)depth { return 0x210; } /* NSWindowDepthThirtytwoBitRGB */
+- (BOOL)canRepresentDisplayGamut:(NSInteger)gamut { return gamut == 1; } /* sRGB only (NSDisplayGamutSRGB) */
+- (NSInteger)preferredVideoRangeForDisplays:(NSArray *)displays { return 0; } /* no HDR */
 - (CGFloat)maximumExtendedDynamicRangeColorComponentValue { return 1; }
 - (CGFloat)maximumPotentialExtendedDynamicRangeColorComponentValue { return 1; }
 - (NSRect)convertRectToBacking:(NSRect)r { return NSMakeRect(r.origin.x * _scale, r.origin.y * _scale, r.size.width * _scale, r.size.height * _scale); }
@@ -78,6 +83,10 @@ void mw_screens_changed(void) {
 - (CGFloat)backingAlignedRect:(NSRect)r options:(NSAlignmentOptions)o { return 0; }
 - (uint32_t)_mwDisplayID { return (uint32_t)([g_screens indexOfObjectIdenticalTo:self] + 1); }
 @end
+/* NSScreen.h C helpers: decode an NSWindowDepth. */
+int NSBitsPerPixelFromDepth(NSWindowDepth d) { return d == 0x208 ? 24 : d == 0x281 ? 64 : d == 0x381 ? 128 : 32; }
+int NSBitsPerSampleFromDepth(NSWindowDepth d) { return d == 0x208 ? 8 : 8; }
+int NSNumberOfColorComponentsFromDepth(NSWindowDepth d) { return d == 0x208 ? 3 : 4; }
 
 /* ======================================================================= NSEvent */
 @interface NSEvent () {
@@ -332,6 +341,9 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
     return NSApp;
 }
 - (void)dealloc { [_current release]; [super dealloc]; }
+/* Safari's BrowserApplication asks AppKit to install per-thread autorelease pools;
+ * this runtime always has a pool available, so nothing to install */
+- (void)_installAutoreleasePoolsOnCurrentThreadIfNecessary { }
 - (NSArray *)windows { return [[g_windows_list() copy] autorelease]; }
 - (NSArray *)orderedWindows { return [self windows]; }
 - (NSWindow *)windowWithWindowNumber:(NSInteger)n { for (NSWindow *w in g_windows_list()) if (w.windowNumber == n) return w; return nil; }

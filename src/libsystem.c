@@ -175,7 +175,10 @@ int fcntl(int fd, int cmd, ...) {
     case F_DUPFD: case F_DUPFD_CLOEXEC: return dup(fd);
     case F_GETFD: case F_SETFD: return 0;
     case F_SETFL: { va_list ap; va_start(ap, cmd); int fl = va_arg(ap, int); va_end(ap); return ret(H(net, NET_FLAGS, fd, fl)) < 0 ? -1 : 0; }
-    case 7: case 8: case 9:                   /* F_GETLK / F_SETLK / F_SETLKW: no advisory locks (ponytail) */
+    case 7: case 8: case 9: {                 /* F_GETLK / F_SETLK / F_SETLKW: real advisory locks (SQLite WAL needs them) */
+        va_list ap; va_start(ap, cmd); void *fl = va_arg(ap, void *); va_end(ap);
+        return ret(H(flock, 0, fd, cmd, fl));
+    }
     case 44: case 45: case 48: case 73: case 74: return 0;   /* F_RDADVISE, F_RDAHEAD, F_NOCACHE, F_SETNOSIGPIPE, F_GETNOSIGPIPE: hints */
     case 51: case 85: return fsync(fd);       /* F_FULLFSYNC, F_BARRIERFSYNC */
     case F_GETFL: return (int)ret(H(net, NET_FLAGS, fd, -1));
@@ -213,6 +216,29 @@ static void call_noarg(void *f) { ((void (*)(void))f)(); }
 void exit(int c) { while (ncxa) { ncxa--; cxa_fns[ncxa].fn(cxa_fns[ncxa].arg); } _exit(c); }
 int getpid(void) { return (int)H(getpid); }
 int issetugid(void) { return 0; }
+/* Scion runs unsandboxed: checks report "allowed" and applying a profile does nothing.
+ * WebKit's checkSandboxRequirementForType calls sandbox_check(getpid(), NULL, 0) during startup. */
+int sandbox_check(int pid, const char *op, int type, ...) { return 0; }
+int sandbox_apply(const char *profile) { return 0; }
+/* Sandbox extensions: nothing is confined. issue_* returns a token string (callers
+ * check the first byte, and may free it - hence a fresh malloc'd copy each time);
+ * consume returns a fake handle and release accepts anything.
+ * The *_to_process variants take an audit_token_t as a 4th argument - ignored here. */
+static char *sandbox_token(void) {
+    static const char tok[] = "scion-sandbox-extension";
+    char *t = malloc(sizeof tok);
+    if (t) memcpy(t, tok, sizeof tok);
+    return t;
+}
+char *sandbox_extension_issue_file(const char *cls, const char *path, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_file_to_process(const char *cls, const char *path, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_generic(const char *cls, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_mach(const char *cls, const char *name, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_mach_to_process(const char *cls, const char *name, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_iokit_registry_entry_class(const char *cls, const char *name, unsigned flags) { return sandbox_token(); }
+char *sandbox_extension_issue_iokit_registry_entry_class_to_process(const char *cls, const char *name, unsigned flags) { return sandbox_token(); }
+long long sandbox_extension_consume(const char *token) { return 1; }
+int sandbox_extension_release(long long handle) { return 0; }
 void arc4random_buf(void *b, size_t n) { H(random, b, n); }
 /* uuid (RFC 4122 version 4) */
 void uuid_generate_random(unsigned char u[16]) { arc4random_buf(u, 16); u[6] = (u[6] & 0x0f) | 0x40; u[8] = (u[8] & 0x3f) | 0x80; }
@@ -238,6 +264,7 @@ int uuid_parse(const char *s, unsigned char u[16]) {
     return s[36] ? -1 : 0;
 }
 uint64_t mach_absolute_time(void) { return (uint64_t)H(clock, 1); }
+uint64_t mach_approximate_time(void) { return mach_absolute_time(); }
 int mach_timebase_info(uint32_t *tb) { tb[0] = tb[1] = 1; return 0; }
 /* Darwin clock ids: 0 REALTIME, 12 PROCESS_CPUTIME_ID, 16 THREAD_CPUTIME_ID, the rest monotonic */
 static int clock_kind(int clk) { return clk == 0 ? 0 : clk == 16 ? 2 : clk == 12 ? 3 : 1; }
@@ -250,7 +277,7 @@ int usleep(uint32_t us) { H(sleep, (int64_t)us * 1000); return 0; }
 unsigned sleep(unsigned s) { H(sleep, (int64_t)s * 1000000000); return 0; }
 uint64_t clock_gettime_nsec_np(int clk) { return (uint64_t)H(clock, clock_kind(clk)); }
 int getpagesize(void);
-int flock(int fd, int op) { return 0; } /* ponytail: one process per data directory, nothing to lock against */
+int flock(int fd, int op) { return (int)ret(H(flock, 1, fd, op, 0)); }
 struct rlimit { uint64_t cur, max; };
 int getrlimit(int r, struct rlimit *l) { l->cur = 256; l->max = 0x7fffffffffffffffull; return 0; }
 int setrlimit(int r, const struct rlimit *l) { return 0; }
@@ -637,6 +664,35 @@ int mach_vm_allocate(uint32_t task, uint64_t *addr, uint64_t size, int flags) {
     *addr = (uint64_t)p; return KERN_SUCCESS;
 }
 int vm_allocate(uint32_t task, uint64_t *addr, uint64_t size, int flags) { return mach_vm_allocate(task, addr, size, flags); }
+/* mach_vm_map: anonymous mappings (object == 0). VM_FLAGS_ANYWHERE picks the address (honoring the
+ * alignment mask), otherwise it is fixed at *addr; VM_FLAGS_OVERWRITE (0x4000) replaces what is there. */
+int mach_vm_map(uint32_t task, uint64_t *addr, uint64_t size, uint64_t mask, int flags, uint32_t object,
+                uint64_t offset, int copy, int cur_prot, int max_prot, int inherit) {
+    (void)task; (void)offset; (void)copy; (void)inherit;
+    if (object) return KERN_INVALID_ARGUMENT; /* backed by a memory object port: not modelled */
+    int prot = (cur_prot ? cur_prot : max_prot) & 7;
+    if (flags & 1) { /* VM_FLAGS_ANYWHERE: over-map, then unmap what the alignment leaves over */
+        uint64_t len = size + mask + 0x4000;
+        void *p = mmap(0, len, prot, D_MAP_ANON | D_MAP_PRIVATE, -1, 0);
+        if (p == (void *)-1) return KERN_NO_SPACE;
+        uint64_t base = (uint64_t)p, end = base + len, a = (base + mask) & ~mask;
+        if (a < base || a + size > end) { munmap((void *)base, len); return KERN_NO_SPACE; }
+        if (a > base) munmap((void *)base, a - base);
+        if (a + size < end) munmap((void *)(a + size), end - a - size);
+        *addr = a;
+        return KERN_SUCCESS;
+    }
+    uint64_t a = *addr & ~(uint64_t)(vm_page_size - 1);
+    if (a & mask) return KERN_NO_SPACE;
+    void *p = mmap((void *)a, size, prot, D_MAP_ANON | D_MAP_PRIVATE | D_MAP_FIXED, -1, 0);
+    if (p == (void *)-1) return KERN_NO_SPACE;
+    *addr = (uint64_t)p;
+    return KERN_SUCCESS;
+}
+int vm_map(uint32_t task, uint64_t *addr, uint64_t size, uint64_t mask, int flags, uint32_t object,
+           uint64_t offset, int copy, int cur_prot, int max_prot, int inherit) {
+    return mach_vm_map(task, addr, size, mask, flags, object, offset, copy, cur_prot, max_prot, inherit);
+}
 int mach_vm_deallocate(uint32_t task, uint64_t addr, uint64_t size) { return munmap((void *)addr, size) ? KERN_INVALID_ADDRESS : KERN_SUCCESS; }
 int vm_deallocate(uint32_t task, uint64_t addr, uint64_t size) { return mach_vm_deallocate(task, addr, size); }
 int mach_vm_protect(uint32_t task, uint64_t addr, uint64_t size, int setmax, int prot) {
@@ -714,8 +770,87 @@ STUB(CFArrayAppendValue) STUB(CFArrayCreateMutable) STUB(CFArrayGetCount) STUB(C
 STUB(CFDataCreate) STUB(CFDataGetBytePtr) STUB(CFDataGetLength) STUB(CFDateCreate) STUB(CFErrorCopyDescription)
 STUB(CFErrorGetCode) STUB(CFRelease) STUB(CFStringCreateExternalRepresentation) STUB(CFStringCreateWithBytes)
 STUB(SecCertificateCopyData) STUB(SecCertificateCreateWithData) STUB(SecPolicyCreateSSL)
+/* os_variant: this is not an Apple internal install */
+int os_variant_allows_internal_security_policies(const char *s) { return 0; }
+int os_variant_has_internal_content(const char *s) { return 0; }
+/* feature flags: every os_feature_enabled_impl query answers "disabled" (the shipped defaults) */
+int _os_feature_enabled_impl(const char *domain, const char *feature) { return 0; }
+/* IOKit power notifications: this machine never sleeps, so registration fails politely (root port 0:
+ * callers skip their dispatch-queue setup) and everything else is a no-op. */
+uint32_t IORegisterForSystemPower(void *refcon, void **portRef, void *callback, uint32_t *notifier) {
+    if (portRef) *portRef = 0;
+    if (notifier) *notifier = 0;
+    return 0;
+}
+void IODeregisterForSystemPower(uint32_t *notifier) { if (notifier) *notifier = 0; }
+void IONotificationPortSetDispatchQueue(void *port, void *queue) { }
+void IONotificationPortDestroy(void *port) { }
+void *IONotificationPortGetMachPort(void *port) { return 0; }
+int IOAllowPowerChange(uint32_t port, long refcon) { return 0; }
+int IOCancelPowerChange(uint32_t port, long refcon) { return 0; }
+/* os_state: no state-dump handlers; callers only store the zero handle */
+uint64_t os_state_add_handler(void *a, void *b) { (void)a; (void)b; return 0; }
+uint64_t os_state_remove_handler(uint64_t h) { (void)h; return 0; }
+/* CrashReporter: no crash history to copy; callers message the result, nil is safe */
+void *CRCopyCrashHistory(void) { return 0; }
+/* Text Encoding Converter: no web encodings; caller reads the out value as 32-bit */
+int TECGetWebTextEncodings(unsigned selector, uint32_t *out) { (void)selector; if (out) *out = 0; return 0; }
+int os_variant_has_internal_diagnostics(const char *s) { return 0; }
+int os_variant_is_darwinos(const char *s) { return 0; }
+/* SoftLinking helpers: optional frameworks are absent, so every lookup fails (callers handle NULL) */
+void *_sl_dlopen(const char *path, const char *symbol, int mode) { return 0; }
+void *_sl_dlsym(void *handle, const char *symbol, const void *location) { return 0; }
+const char *_sl_dlerror(void) { return 0; }
+/* the keychain does not exist here: report no items instead of exiting (errSecItemNotFound) */
+int SecItemCopyMatching(void *query, void **result) { if (result) *result = 0; return -25300; }
+int SecItemAdd(void *attrs, void **result) { if (result) *result = 0; return -25300; }
+int SecItemUpdate(void *query, void *attrs) { return -25300; }
+int SecItemDelete(void *query) { return -25300; }
 STUB(SecTrustCopyCertificateChain) STUB(SecTrustCreateWithCertificates) STUB(SecTrustEvaluateWithError)
-STUB(SecTrustSetVerifyDate)
+STUB(SecTrustSetVerifyDate) STUB(SecTaskCreateFromSelf) STUB(SecTaskCreateWithAuditToken)
+STUB(SecTaskCopyValueForEntitlement) STUB(SecTaskCopySigningIdentifier)
+/* ---------- CoreFoundation run loop: real objects, but sources and timers are scheduled and never
+ * fire; running the loop sleeps briefly and reports a timeout ---------- */
+void *calloc(size_t, size_t);
+int nanosleep(const struct timespec *, struct timespec *);
+struct mw_rlobj { uintptr_t info; void (*callout)(void *, void *); double next, interval; int repeats, valid; };
+static double mw_cf_now(void) { return (double)(int64_t)H(clock, 0) / 1e9 - 978307200.0; } /* since 2001 */
+void *CFRunLoopSourceCreate(void *alloc, long order, const uintptr_t *ctx) {
+    struct mw_rlobj *o = calloc(1, sizeof *o);
+    if (o && ctx) { o->info = ctx[1]; o->callout = (void (*)(void *, void *))ctx[9]; }
+    return o;
+}
+void CFRunLoopAddSource(void *rl, void *src, void *mode) { }
+void CFRunLoopRemoveSource(void *rl, void *src, void *mode) { }
+void CFRunLoopSourceSignal(void *src) { }
+void CFRunLoopSourceInvalidate(void *src) { }
+void CFRunLoopAddTimer(void *rl, void *tm, void *mode) { }
+void CFRunLoopRemoveTimer(void *rl, void *tm, void *mode) { }
+void *CFRunLoopTimerCreate(void *alloc, double fireDate, double interval, unsigned long flags, long order,
+                          void (*callout)(void *, void *), const uintptr_t *ctx) {
+    struct mw_rlobj *o = calloc(1, sizeof *o);
+    if (o) { o->info = ctx ? ctx[1] : 0; o->callout = callout; o->next = fireDate; o->interval = interval;
+            o->repeats = interval > 0; o->valid = 1; }
+    return o;
+}
+double CFRunLoopTimerGetNextFireDate(void *tm) { return tm ? ((struct mw_rlobj *)tm)->next : 0; }
+void CFRunLoopTimerSetNextFireDate(void *tm, double t) { if (tm) ((struct mw_rlobj *)tm)->next = t; }
+int CFRunLoopTimerDoesRepeat(void *tm) { return tm && ((struct mw_rlobj *)tm)->repeats; }
+int CFRunLoopTimerIsValid(void *tm) { return tm && ((struct mw_rlobj *)tm)->valid; }
+void CFRunLoopTimerInvalidate(void *tm) { if (tm) ((struct mw_rlobj *)tm)->valid = 0; }
+double CFRunLoopGetNextTimerFireDate(void *rl, void *mode) { return 0; }
+void *CFRunLoopObserverCreate(void *alloc, unsigned long activities, int repeats, long order,
+                             void (*callout)(void *, void *), const uintptr_t *ctx) {
+    struct mw_rlobj *o = calloc(1, sizeof *o);
+    if (o) { o->info = ctx ? ctx[1] : 0; o->callout = callout; }
+    return o;
+}
+void __CFRunLoopSetOptionsReason(int reason, void *msg) { }
+int CFRunLoopRunSpecific(void *rl, void *mode, double seconds, int returnAfterSourceHandled) {
+    struct timespec ts = { 0, (long)((seconds < 0 || seconds > 0.05 ? 0.05 : seconds) * 1e9) };
+    nanosleep(&ts, 0);
+    return 3; /* kCFRunLoopRunTimedOut */
+}
 
 /* dyld calls this through LC_LOAD_DYLINKER-less binaries' lazy stubs; we bind eagerly */
 void dyld_stub_binder(void) __asm__("dyld_stub_binder");
@@ -1175,6 +1310,60 @@ void _dyld_register_func_for_add_image(dyld_cb f) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) f(scion_images[i].mh, scion_images[i].slide);
 }
 void _dyld_register_func_for_remove_image(dyld_cb f) { } /* images are never unloaded */
+/* getsegmentdata: one segment's bytes in a loaded image (libmacho: vmaddr + the __TEXT-derived slide,
+ * vmsize; __PAGEZERO comes back NULL with its 4 GB size, which WTF::Config relies on) */
+struct mw_lc { uint32_t cmd, cmdsize; };
+struct mw_seg { uint32_t cmd, cmdsize; char segname[16]; uint64_t vmaddr, vmsize, fileoff, filesize;
+                int32_t maxprot, initprot; uint32_t nsects, flags; };
+void *getsegmentdata(const void *mh, const char *segname, uintptr_t *size) {
+    if (!mh) return 0;
+    const uint32_t *h = mh;
+    if (h[0] != 0xfeedfacf) return 0; /* 32-bit headers are not used by this port */
+    intptr_t slide = 0;
+    const uint8_t *p = (const uint8_t *)mh + 32;
+    for (uint32_t i = 0, n = h[4]; i < n; i++) {
+        const struct mw_lc *lc = (const struct mw_lc *)p;
+        if (lc->cmdsize < 8) break;
+        if (lc->cmd == 0x19) { /* LC_SEGMENT_64 */
+            const struct mw_seg *s = (const struct mw_seg *)p;
+            if (!strcmp(s->segname, "__TEXT")) slide = (intptr_t)(uintptr_t)mh - (intptr_t)s->vmaddr;
+            if (!strncmp(s->segname, segname, 16)) {
+                if (size) *size = s->vmsize;
+                return (void *)(uintptr_t)(s->vmaddr + slide);
+            }
+        }
+        p += lc->cmdsize;
+    }
+    return 0;
+}
+/* the version of a library the main executable was linked against (dyld API): the
+ * LC_LOAD_DYLIB current_version whose install name ends with the wanted name */
+int NSVersionOfLinkTimeLibrary(const char *want) {
+    const uint32_t *h = _dyld_get_image_header(0);
+    if (!h || h[0] != 0xfeedfacf || !want) return 0;
+    size_t wl = strlen(want);
+    const uint8_t *p = (const uint8_t *)h + 32;
+    for (uint32_t i = 0, n = h[4]; i < n; i++) {
+        const uint32_t *lc = (const uint32_t *)p;
+        if (lc[1] < 8) break;
+        if (lc[0] == 0xc || lc[0] == 0x8000001f || lc[0] == 0x80000023) { /* LOAD_DYLIB, WEAK, REEXPORT */
+            const char *nm = (const char *)p + lc[2];
+            size_t nl = strlen(nm);
+            if (nl >= wl && !strcmp(nm + nl - wl, want)) return (int)lc[4];
+        }
+        p += lc[1];
+    }
+    return 0;
+}
+/* Darwin notifications (notify(3)): registration succeeds, but nothing is ever delivered to this
+ * process - posts are accepted and dropped. Enough for code that only needs a valid token. */
+int notify_post(const char *name) { return 0; } /* NOTIFY_STATUS_OK */
+int notify_register_check(const char *name, int *token) { if (token) *token = 1; return 0; }
+int notify_register_dispatch(const char *name, int *token, void *queue, void *handler) { if (token) *token = 1; return 0; }
+int notify_cancel(int token) { return 0; }
+int notify_set_options(uint32_t flags) { return 0; }
+int notify_set_state(int token, uint64_t state) { return 0; }
+int notify_get_state(int token, uint64_t *state) { if (state) *state = 0; return 0; }
 static char dl_err[256];
 void *dlopen(const char *p, int mode) {
     uint32_t before = _dyld_image_count();
@@ -1246,6 +1435,9 @@ uint8_t *getsectiondata(const void *mh, const char *seg, const char *sect, unsig
 void os_unfair_lock_lock(uint32_t *l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) H(sleep, 0); }
 int os_unfair_lock_trylock(uint32_t *l) { return !__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE); }
 void os_unfair_lock_unlock(uint32_t *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+void os_unfair_lock_assert_owner(uint32_t *l) { }   /* assertions only */
+void os_unfair_lock_assert_not_owner(uint32_t *l) { }
+int pthread_self_is_exiting_np(void) { return 0; } /* the thread is not in pthread_exit's teardown */
 
 /* ---------- libdispatch: semaphores only ---------- */
 struct dsema { void *isa; uint64_t lock, cv; int64_t value; };
@@ -1594,11 +1786,20 @@ int os_system_version_get_current_version(struct os_system_version_s *v) { v->ma
 static struct { void *reserved[2]; const char *zone_name; } mw_zone = {{0, 0}, "DefaultMallocZone"};
 void *malloc_default_zone(void) { return &mw_zone; }
 void *malloc_zone_from_ptr(const void *p) { return p ? &mw_zone : 0; }
+void malloc_zone_register(void *zone) { }   /* one zone: registered zones are not tracked */
+void malloc_zone_unregister(void *zone) { }
 /* dyld: built against a recent SDK; no shared cache, so no ObjC constants in it */
 typedef struct { uint32_t platform, version; } dyld_build_version_t;
 int dyld_program_sdk_at_least(dyld_build_version_t v) { return 1; }
 int _dyld_is_objc_constant(int kind, const void *addr) { return 0; }
-const char *dyld_image_path_containing_address(const void *a) { const struct mw_image *im = image_for((uintptr_t)a); return im ? im->path : 0; }
+const char *dyld_image_path_containing_address(const void *a) {
+    const struct mw_image *im = image_for((uintptr_t)a);
+    if (!im && getenv("SCION_BUNDLE_LOG")) {
+        char b[96]; int n = snprintf(b, sizeof b, "SCION_BUNDLE: no image contains address %p\n", a);
+        if (n > 0) write(2, b, (unsigned long)n);
+    }
+    return im ? im->path : 0;
+}
 int32_t __isPlatformOrVariantPlatformVersionAtLeast(uint32_t p1, uint32_t maj1, uint32_t min1, uint32_t sub1, uint32_t p2, uint32_t maj2, uint32_t min2, uint32_t sub2) {
     return __isPlatformVersionAtLeast(p1, maj1, min1, sub1) || __isPlatformVersionAtLeast(p2, maj2, min2, sub2);
 }

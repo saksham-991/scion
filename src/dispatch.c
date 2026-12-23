@@ -9,6 +9,8 @@ typedef uint64_t pthread_cond_t[6];
 void *malloc(size_t); void free(void *); void *calloc(size_t, size_t);
 void *memmove(void *, const void *, size_t); void *memcpy(void *, const void *, size_t);
 int pthread_mutex_lock(void *); int pthread_mutex_unlock(void *);
+int snprintf(char *, unsigned long, const char *, ...);
+long write(int, const void *, unsigned long);
 int pthread_cond_wait(void *, void *); int pthread_cond_signal(void *); int pthread_cond_broadcast(void *);
 struct timespec { int64_t tv_sec, tv_nsec; };
 int pthread_cond_timedwait_relative_np(void *, void *, const struct timespec *);
@@ -261,6 +263,11 @@ static void sync_tramp(void *p) {
     pthread_mutex_lock(&s->m); s->done = 1; pthread_cond_signal(&s->cv); pthread_mutex_unlock(&s->m);
 }
 void dispatch_sync_f(struct dqueue *q, void *ctx, dfunc fn) {
+    if (!q) { /* diagnosis: who hands us a NULL queue? then run inline like a concurrent queue */
+        char b[160]; int n = snprintf(b, sizeof b, "SCION_DISPATCH: NULL queue in dispatch_sync_f from %p fn=%p ctx=%p\n", __builtin_return_address(0), (void *)fn, ctx);
+        if (n > 0) write(2, b, n);
+        fn(ctx); return;
+    }
     if (!q->serial) { fn(ctx); return; }
     if (!q->is_main) { /* like GCD: an idle serial queue runs the block on the calling thread (no worker needed) */
         pthread_mutex_lock(&q->lock);

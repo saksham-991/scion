@@ -59,7 +59,8 @@
     X(ui)         /* op, a, b, c, d, e -> see uibridge.h (windows, events, menus, controllers, sound) */ \
     X(xattr)      /* op (0 get, 1 set, 2 remove, 3 list), fd (path == 0) , path, name, buf, size -> bytes / -errno */ \
     X(net)        /* op, a, b, c, d, e -> sockets, name resolution, poll: see NET_* (net.cpp) */ \
-    X(proc)       /* op, a, b, c -> child processes: see PROC_* (proc.cpp) */
+    X(proc)       /* op, a, b, c -> child processes: see PROC_* (proc.cpp) */ \
+    X(flock)      /* op (0 fcntl, 1 flock), fd, cmd/operation, Darwin struct flock* -> 0 / -errno */
 
 enum {
 #define HC_ENUM(n) HC_##n,

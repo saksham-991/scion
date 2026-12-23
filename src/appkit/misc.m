@@ -793,3 +793,9 @@ static NSData *wav_decode(NSData *d, int *rate, int *channels) {
 - (BOOL)setName:(NSString *)n { objc_setAssociatedObject(self, @selector(name), n, OBJC_ASSOCIATION_COPY_NONATOMIC); return YES; }
 - (NSString *)name { return objc_getAssociatedObject(self, @selector(name)); }
 @end
+
+/* NSAccessibility identifier: AppKit provides it on NSObject (used on menus, views, ...) */
+@implementation NSObject (MWAccessibilityIdentifier)
+- (NSString *)accessibilityIdentifier { return objc_getAssociatedObject(self, @selector(accessibilityIdentifier)); }
+- (void)setAccessibilityIdentifier:(NSString *)s { objc_setAssociatedObject(self, @selector(accessibilityIdentifier), s, OBJC_ASSOCIATION_COPY_NONATOMIC); }
+@end

@@ -864,6 +864,9 @@ static std::vector<struct gthread *> g_threads; /* mach thread port = 0x1000 + i
 static struct gthread *alloc_gthread() {
     struct gthread *t = (struct gthread *)VirtualAlloc(nullptr, sizeof(struct gthread), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     t->tsd[0] = (uint64_t)t; /* Darwin: slot 0 = pthread self */
+    /* TSD slot 3 is Darwin's unique per-thread token (libpas's inline os_unfair_lock fast path) */
+    static std::atomic<uint32_t> thread_token{1};
+    t->tsd[3] = thread_token.fetch_add(1);
     std::lock_guard<std::mutex> l(g_thrmu);
     t->port = 0x1000 + (uint32_t)g_threads.size();
     g_threads.push_back(t);

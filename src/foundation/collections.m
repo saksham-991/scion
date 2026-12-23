@@ -98,6 +98,28 @@ static void range_check(NSUInteger i, NSUInteger n, const char *what) {
     if (opt & 2) { for (NSUInteger i = N; i-- && !stop;) b(AT(i), i, &stop); } else [self enumerateObjectsUsingBlock:b];
 }
 - (NSUInteger)indexOfObjectPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))t { BOOL stop = NO; NSUInteger n = N; for (NSUInteger i = 0; i < n && !stop; i++) if (t(AT(i), i, &stop)) return i; return NSNotFound; }
+- (NSIndexSet *)indexesOfObjectsPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))t {
+    NSMutableIndexSet *s = [NSMutableIndexSet indexSet]; BOOL stop = NO; NSUInteger n = N;
+    for (NSUInteger i = 0; i < n && !stop; i++) if (t(AT(i), i, &stop)) [s addIndex:i];
+    return s;
+}
+- (NSIndexSet *)indexesOfObjectsWithOptions:(NSUInteger)opt passingTest:(BOOL (^)(id, NSUInteger, BOOL *))t { return [self indexesOfObjectsPassingTest:t]; }
+- (NSArray *)objectsAtIndexes:(NSIndexSet *)s {
+    NSMutableArray *a = [NSMutableArray arrayWithCapacity:[s count]];
+    [s enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { if (i < [self count]) [a addObject:[self objectAtIndex:i]]; }];
+    return a;
+}
+- (void)enumerateObjectsAtIndexes:(NSIndexSet *)s options:(NSUInteger)opt usingBlock:(void (^)(id, NSUInteger, BOOL *))b {
+    NSUInteger n = [s count], *idx = malloc((n + 1) * sizeof *idx); __block NSUInteger k = 0;
+    [s enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { idx[k++] = i; }];
+    BOOL stop = NO;
+    for (NSUInteger j = 0; j < k && !stop; j++) {
+        NSUInteger i = idx[(opt & 2) ? k - 1 - j : j];   /* NSEnumerationReverse */
+        if (i < [self count]) b([self objectAtIndex:i], i, &stop);
+    }
+    free(idx);
+}
+- (void)enumerateObjectsAtIndexes:(NSIndexSet *)s usingBlock:(void (^)(id, NSUInteger, BOOL *))b { [self enumerateObjectsAtIndexes:s options:0 usingBlock:b]; }
 static void merge_sort(id *v, NSUInteger n, NSComparisonResult (^cmp)(id, id)) { /* stable */
     if (n < 2) return;
     NSUInteger h = n / 2; merge_sort(v, h, cmp); merge_sort(v + h, n - h, cmp);
@@ -250,7 +272,7 @@ static void hfree(struct htab *t) { for (NSUInteger i = 0; i < t->cap; i++) if (
 }
 - (instancetype)initWithDictionary:(NSDictionary *)d { for (id k in d) hput(&_t, [k copyWithZone:0], [[d objectForKey:k] retain]); return self; }
 - (instancetype)initWithDictionary:(NSDictionary *)d copyItems:(BOOL)c { return [self initWithDictionary:d]; }
-- (void)dealloc { extern id __NSDictionary0__; if (self == __NSDictionary0__) return; /* the empty @{} literal is immortal, like Apple's */ hfree(&_t); [super dealloc]; }
+- (void)dealloc { extern id __NSDictionary0__; extern char __NSDictionary0__struct[]; if (self == __NSDictionary0__ || self == (id)__NSDictionary0__struct) return; /* the empty @{} literal is immortal, like Apple's */ hfree(&_t); [super dealloc]; }
 - (NSUInteger)count { return _t.n; }
 - (id)objectForKey:(id)k { return hget(&_t, k); }
 /* beyond count, objectForKey: and enumeration everything goes through them (Swift's bridged dictionaries subclass NSDictionary) */

@@ -844,6 +844,16 @@ static void flush_all(void) { @synchronized([NSUserDefaults class]) { for (NSUse
     [_l lock]; id o = _args[k]; if (!o) o = _d[k]; if (!o) o = _reg[k]; o = [[o retain] autorelease]; [_l unlock];
     return o;
 }
+/* a named domain: the argument and registration domains live in memory, any other is its
+ * preferences plist (ours too, but the in-memory copy has unsaved changes) */
+- (id)objectForKey:(NSString *)k inDomain:(NSString *)domain {
+    if (!k) return nil;
+    if ([domain isEqualToString:@"NSArgumentDomain"]) return _args[k];
+    if (!domain || [domain isEqualToString:@"NSRegistrationDomain"]) return [self objectForKey:k];
+    NSString *own = [[_file lastPathComponent] stringByDeletingPathExtension];
+    if ([domain isEqualToString:own]) return [self objectForKey:k];
+    return [plist_file(prefs_file(domain), [NSDictionary class]) objectForKey:k];
+}
 - (void)setObject:(id)o forKey:(NSString *)k {
     if (!k) return;
     if (o && ![NSPropertyListSerialization propertyList:o isValidForFormat:NSPropertyListBinaryFormat_v1_0])

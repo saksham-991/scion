@@ -681,6 +681,8 @@ id class_createInstance(Class c, size_t extra) {
     return o;
 }
 id _objc_rootAllocWithZone(Class c, void *zone) { return class_createInstance(c, 0); }
+/* private runtime hint from Foundation; there is nothing to customize here */
+int _class_setCustomDeallocInitiation(Class c) { (void)c; return 0; }
 void *objc_destructInstance(id o) {
     if (!o) return o;
     for (Class c = o->isa; c; c = c->superclass) { /* ARC: .cxx_destruct releases strong ivars */

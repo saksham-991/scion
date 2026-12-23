@@ -201,6 +201,8 @@ void NSLog(NSString *f, ...) { va_list ap; va_start(ap, f); NSLogv(f, ap); va_en
 
 NSString *NSStringFromClass(Class c) { return c ? [NSString stringWithUTF8String:class_getName(c)] : nil; }
 Class NSClassFromString(NSString *s) { return s ? objc_getClass([s UTF8String]) : Nil; }
+id NSAllocateObject(Class c, NSUInteger extraBytes, NSZone *zone) { (void)zone; return c ? class_createInstance(c, extraBytes) : nil; }
+void NSDeallocateObject(id o) { object_dispose(o); }
 NSString *NSStringFromSelector(SEL s) { return s ? [NSString stringWithUTF8String:sel_getName(s)] : nil; }
 SEL NSSelectorFromString(NSString *s) { return s ? sel_registerName([s UTF8String]) : (SEL)0; }
 NSString *NSStringFromRange(NSRange r) { return [NSString stringWithFormat:@"{%lu, %lu}", (unsigned long)r.location, (unsigned long)r.length]; }
@@ -396,6 +398,13 @@ static BOOL fail(NSError **e, NSString *p) { if (e) *e = mw_posix_error(errno, p
         if (![self removeItemAtPath:[p stringByAppendingPathComponent:c] error:e]) return NO;
     return rmdir([p fileSystemRepresentation]) == 0 || fail(e, p);
 }
+/* private WebKit/Safari API on NSFileManager: remove the item at path itself, never recursing into it
+ * (a directory is removed only when empty). */
+- (BOOL)_web_removeFileOnlyAtPath:(NSString *)p {
+    struct dstat st;
+    if (!p || stat([p fileSystemRepresentation], &st)) return NO;
+    return ((st.mode & S_IFMT) == S_IFDIR ? rmdir([p fileSystemRepresentation]) : unlink([p fileSystemRepresentation])) == 0;
+}
 - (BOOL)moveItemAtPath:(NSString *)a toPath:(NSString *)b error:(NSError **)e { return rename([a fileSystemRepresentation], [b fileSystemRepresentation]) == 0 || fail(e, a); }
 - (BOOL)copyItemAtPath:(NSString *)a toPath:(NSString *)b error:(NSError **)e {
     BOOL dir;
@@ -503,12 +512,17 @@ CFStringRef CFCopyDescription(CFTypeRef o) { return (CFStringRef)[[(id)o descrip
 
 /* ================================================================ load hook (called from __NSCFConstantString +load) */
 id __NSArray0__, __NSDictionary0__; /* clang's empty @[] / @{} literals load these */
+/* Apple code takes the address of __NSDictionary0__struct and treats it as an id. A zero-filled
+ * NSDictionary instance is a valid empty dictionary (its hash table is empty), so the storage
+ * itself is the object; only isa is filled in below. 64 bytes: isa + struct htab + _mut. */
+struct { Class isa; char rest[56]; } __NSDictionary0__struct;
 void mw_foundation_load(void) {
     static int done; if (done) return; done = 1;
     _scion_describe_object = describe;
     objc_setUncaughtExceptionHandler(foundation_uncaught);
     { extern void mw_runloop_setup(void); mw_runloop_setup(); }
     __NSArray0__ = [[NSArray alloc] init]; __NSDictionary0__ = [[NSDictionary alloc] init];
+    __NSDictionary0__struct.isa = [NSDictionary class];
     { char b[200]; int n = snprintf(b, sizeof b, "SCION_LOAD: NSArray0=%s NSDictionary0=%s\n", class_getName(object_getClass(__NSArray0__)), class_getName(object_getClass(__NSDictionary0__))); if (n > 0) write(2, b, n); }
     { extern void mw_cf_booleans(void); mw_cf_booleans(); }
     pthread_key_create(&thread_key, 0);

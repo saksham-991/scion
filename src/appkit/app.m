@@ -344,6 +344,8 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
 /* Safari's BrowserApplication asks AppKit to install per-thread autorelease pools;
  * this runtime always has a pool available, so nothing to install */
 - (void)_installAutoreleasePoolsOnCurrentThreadIfNecessary { }
+/* state restoration: there is no saved state to restore into a fresh session */
+- (BOOL)shouldRestoreStateOnNextLaunch { return NO; }
 - (NSArray *)windows { return [[g_windows_list() copy] autorelease]; }
 - (NSArray *)orderedWindows { return [self windows]; }
 - (NSWindow *)windowWithWindowNumber:(NSInteger)n { for (NSWindow *w in g_windows_list()) if (w.windowNumber == n) return w; return nil; }
@@ -634,6 +636,9 @@ void NSBeep(void) { }
     if (e) *e = [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil];
     return nil;
 }
+/* no LaunchServices database in the guest: the host opens URLs, so no guest app is a registered handler */
+- (NSArray *)URLsForApplicationsToOpenURL:(NSURL *)url { return @[]; }
+- (NSURL *)URLForApplicationToOpenURL:(NSURL *)url { return nil; }
 - (BOOL)unmountAndEjectDeviceAtURL:(NSURL *)url error:(NSError **)e {   /* no removable volumes are managed here */
     if (e) *e = [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil];
     return NO;

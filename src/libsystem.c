@@ -220,6 +220,15 @@ int issetugid(void) { return 0; }
  * WebKit's checkSandboxRequirementForType calls sandbox_check(getpid(), NULL, 0) during startup. */
 int sandbox_check(int pid, const char *op, int type, ...) { return 0; }
 int sandbox_apply(const char *profile) { return 0; }
+/* no containers: the process's data root is $HOME, which is what callers use when there is no container */
+char *getenv(const char *); char *strcpy(char *, const char *);
+int sandbox_container_path_for_pid(int pid, char *buffer, size_t bufsize) {
+    (void)pid;
+    const char *h = getenv("HOME");
+    if (!h || !buffer || !bufsize || strlen(h) >= bufsize) return -1;
+    strcpy(buffer, h);
+    return 0;
+}
 /* Sandbox extensions: nothing is confined. issue_* returns a token string (callers
  * check the first byte, and may free it - hence a fresh malloc'd copy each time);
  * consume returns a fake handle and release accepts anything.
@@ -1431,12 +1440,61 @@ uint8_t *getsectiondata(const void *mh, const char *seg, const char *sect, unsig
 
 /* unwinding: LLVM libunwind is linked into libSystem (out/rt/<arch>/unwind) */
 
-/* ---------- os_unfair_lock (4 bytes: spinlock + yield) ---------- */
-void os_unfair_lock_lock(uint32_t *l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) H(sleep, 0); }
-int os_unfair_lock_trylock(uint32_t *l) { return !__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE); }
-void os_unfair_lock_unlock(uint32_t *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+/* ---------- os_unfair_lock (4 bytes: owner token, spin + yield) ----------
+ * Darwin's lock word holds the owner's per-thread token (TSD slot 3), and libpas's inline fast
+ * path does casa(0 -> token) itself, so these must use the same token protocol, not 0/1. */
+static inline uint32_t unfair_token(void) { return (uint32_t)self()->tsd[3]; }
+void os_unfair_lock_lock_with_options(uint32_t *l, uint32_t options) {
+    uint32_t t = unfair_token(), c = 0;
+    while (!__atomic_compare_exchange_n(l, &c, t, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { c = 0; H(sleep, 0); }
+}
+void os_unfair_lock_lock(uint32_t *l) { os_unfair_lock_lock_with_options(l, 0); }
+int os_unfair_lock_trylock(uint32_t *l) {
+    uint32_t t = unfair_token(), c = 0;
+    return __atomic_compare_exchange_n(l, &c, t, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+void os_unfair_lock_unlock(uint32_t *l) {
+    uint32_t t = unfair_token();
+    if (!__atomic_compare_exchange_n(l, &t, 0, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        __atomic_store_n(l, 0, __ATOMIC_RELEASE);   /* not the owner: release anyway */
+}
 void os_unfair_lock_assert_owner(uint32_t *l) { }   /* assertions only */
 void os_unfair_lock_assert_not_owner(uint32_t *l) { }
+/* ---------- os_signpost / os_activity: instrumentation only, nothing is recorded ---------- */
+/* invoke a block without -fblocks: the ABI's invoke takes the block itself as its first argument */
+struct mw_block { void *isa; int flags, reserved; void (*invoke)(void *); void *descriptor; };
+static void call_block(void *b) { if (b) ((struct mw_block *)b)->invoke(b); }
+uint64_t os_signpost_id_generate(void *log) { return ~0ull; }
+uint64_t os_signpost_id_make_with_pointer(void *log, const void *p) { return ~0ull; }
+void _os_signpost_emit_with_name_impl(void *dso, void *log, uint32_t type, uint64_t spid, const char *name, const char *fmt, ...) {}
+void _os_signpost_emit_with_no_timestamps_impl(void *dso, void *log, uint32_t type, uint64_t spid, const char *name, const char *fmt, ...) {}
+void _os_activity_initiate(void *activity, const char *desc, uint32_t flags, void *block) { call_block(block); }
+void os_activity_apply(void *activity, void *block) { call_block(block); }
+void *os_transaction_create(const char *desc) { return 0; }
+int os_variant_has_internal_ui(const char *s) { return 0; }
+/* os_unfair_recursive_lock is 8 opaque bytes (unfair lock + recursion count), too small for an
+ * owner id, so back each lock address with a real recursive mutex in a side table (entries live
+ * for the process: a lock address is either a global or an object field). */
+struct rlock_ent { void *key; uint64_t mu[8]; struct rlock_ent *next; };
+static uint32_t rlock_table_lock;
+static struct rlock_ent *rlock_table;
+static uint64_t *rlock_mutex(void *lock) {
+    while (__atomic_exchange_n(&rlock_table_lock, 1, __ATOMIC_ACQUIRE)) H(sleep, 0);
+    struct rlock_ent *e;
+    for (e = rlock_table; e; e = e->next) if (e->key == lock) break;
+    if (!e) {
+        e = calloc(1, sizeof *e);
+        e->key = lock;
+        uint64_t attr[2] = {0, 2 /* PTHREAD_MUTEX_RECURSIVE */};
+        pthread_mutex_init(e->mu, attr);
+        e->next = rlock_table; rlock_table = e;
+    }
+    __atomic_store_n(&rlock_table_lock, 0, __ATOMIC_RELEASE);
+    return e->mu;
+}
+void os_unfair_recursive_lock_lock_with_options(void *lock, uint32_t options) { pthread_mutex_lock(rlock_mutex(lock)); }
+int os_unfair_recursive_lock_trylock(void *lock) { return pthread_mutex_trylock(rlock_mutex(lock)) == 0; }
+void os_unfair_recursive_lock_unlock(void *lock) { pthread_mutex_unlock(rlock_mutex(lock)); }
 int pthread_self_is_exiting_np(void) { return 0; } /* the thread is not in pthread_exit's teardown */
 
 /* ---------- libdispatch: semaphores only ---------- */

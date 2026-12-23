@@ -106,6 +106,9 @@ struct Image {
     uint64_t entry = 0; bool unixthread = false;
     std::map<std::string, uint64_t> syms; /* exported symbol -> runtime address */
     std::map<std::string, std::pair<int, std::string>> reexported; /* trie re-exports: name -> (ordinal, import name) */
+    /* LC_SYMTAB (nlist), the complete symbol table including what the export trie omits */
+    uint32_t nlist_off = 0, nlist_count = 0, strtab_off = 0, strtab_size = 0;
+    std::map<std::string, uint64_t> nlist_cache; /* name -> runtime address (0 = absent) */
     std::string install_name;
     std::string dpath;          /* Darwin-side path reported by _dyld_get_image_name / dladdr */
     std::vector<std::string> dep_names, rpaths;

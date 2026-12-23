@@ -702,3 +702,100 @@ static int task_fd(id io, BOOL input) {   /* the descriptor a standardInput/Outp
 - (BOOL)suspend { return [self isRunning] && kill(_pid, 17) == 0; }
 - (BOOL)resume { return [self isRunning] && kill(_pid, 19) == 0; }
 @end
+
+/* ================================================================ CloudKit class tokens
+ * WebBookmarks and SafariShared put CloudKit class objects into NSXPCInterface class sets at
+ * startup; CloudKit.framework is not part of the runtime, so those imports are nil and the
+ * array/ set construction throws. These dummies are only ever used as tokens. */
+#define MW_CK_TOKEN(n) @interface n : NSObject @end \
+                       @implementation n @end
+MW_CK_TOKEN(CKContainer)
+MW_CK_TOKEN(CKOperationGroup)
+MW_CK_TOKEN(CKShareMetadata)
+MW_CK_TOKEN(CKShareParticipant)
+MW_CK_TOKEN(CKUserIdentity)
+/* the value classes WebBookmarks actually builds (sync records), with the identity that
+ * NSDictionary/NSXPCInterface keys need */
+@interface CKRecordZoneID : NSObject { NSString *_zoneName; NSString *_ownerName; }
+- (instancetype)initWithZoneName:(NSString *)z ownerName:(NSString *)o;
+- (NSString *)zoneName;
+- (NSString *)ownerName;
+@end
+@implementation CKRecordZoneID
+- (instancetype)initWithZoneName:(NSString *)z ownerName:(NSString *)o {
+    if ((self = [super init])) { _zoneName = [z copy]; _ownerName = [o copy]; }
+    return self;
+}
+- (NSString *)zoneName { return _zoneName; }
+- (NSString *)ownerName { return _ownerName; }
+- (NSUInteger)hash { return [_zoneName hash] ^ [_ownerName hash]; }
+- (BOOL)isEqual:(id)o {
+    if (self == o) return YES;
+    if (![o isKindOfClass:[CKRecordZoneID class]]) return NO;
+    CKRecordZoneID *z = o;
+    return (_zoneName == z->_zoneName || [_zoneName isEqual:z->_zoneName]) && (_ownerName == z->_ownerName || [_ownerName isEqual:z->_ownerName]);
+}
+- (id)copyWithZone:(NSZone *)z { return [self retain]; }
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)c { [c encodeObject:_zoneName forKey:@"zoneName"]; [c encodeObject:_ownerName forKey:@"ownerName"]; }
+- (instancetype)initWithCoder:(NSCoder *)c { return [self initWithZoneName:[c decodeObjectForKey:@"zoneName"] ownerName:[c decodeObjectForKey:@"ownerName"]]; }
+- (void)dealloc { [_zoneName release]; [_ownerName release]; [super dealloc]; }
+@end
+@interface CKRecordID : NSObject { NSString *_recordName; CKRecordZoneID *_zoneID; }
+- (instancetype)initWithRecordName:(NSString *)n;
+- (instancetype)initWithRecordName:(NSString *)n zoneID:(CKRecordZoneID *)z;
+- (NSString *)recordName;
+- (CKRecordZoneID *)zoneID;
+@end
+@implementation CKRecordID
+- (instancetype)initWithRecordName:(NSString *)n { return [self initWithRecordName:n zoneID:nil]; }
+- (instancetype)initWithRecordName:(NSString *)n zoneID:(CKRecordZoneID *)z {
+    if ((self = [super init])) { _recordName = [n copy]; _zoneID = [z retain]; }
+    return self;
+}
+- (NSString *)recordName { return _recordName; }
+- (CKRecordZoneID *)zoneID { return _zoneID; }
+- (NSUInteger)hash { return [_recordName hash]; }
+- (BOOL)isEqual:(id)o {
+    if (self == o) return YES;
+    if (![o isKindOfClass:[CKRecordID class]]) return NO;
+    return _recordName == ((CKRecordID *)o)->_recordName || [_recordName isEqual:((CKRecordID *)o)->_recordName];
+}
+- (id)copyWithZone:(NSZone *)z { return [self retain]; }
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)c { [c encodeObject:_recordName forKey:@"recordName"]; [c encodeObject:_zoneID forKey:@"zoneID"]; }
+- (instancetype)initWithCoder:(NSCoder *)c { return [self initWithRecordName:[c decodeObjectForKey:@"recordName"] zoneID:[c decodeObjectForKey:@"zoneID"]]; }
+- (void)dealloc { [_recordName release]; [_zoneID release]; [super dealloc]; }
+@end
+@interface CKRecord : NSObject { NSString *_recordType; CKRecordID *_recordID; NSMutableDictionary *_fields; }
+- (instancetype)initWithRecordType:(NSString *)t;
+- (instancetype)initWithRecordType:(NSString *)t recordID:(CKRecordID *)r;
+- (NSString *)recordType;
+- (CKRecordID *)recordID;
+- (id)objectForKey:(id)k;
+- (id)objectForKeyedSubscript:(id)k;
+- (void)setObject:(id)o forKey:(id)k;
+- (void)setObject:(id)o forKeyedSubscript:(id)k;
+- (NSArray *)allKeys;
+@end
+@implementation CKRecord
+- (instancetype)initWithRecordType:(NSString *)t { return [self initWithRecordType:t recordID:nil]; }
+- (instancetype)initWithRecordType:(NSString *)t recordID:(CKRecordID *)r {
+    if ((self = [super init])) { _recordType = [t copy]; _recordID = [r retain]; _fields = [[NSMutableDictionary alloc] init]; }
+    return self;
+}
+- (NSString *)recordType { return _recordType; }
+- (CKRecordID *)recordID { return _recordID; }
+- (id)objectForKey:(id)k { return k ? [_fields objectForKey:k] : nil; }
+- (id)objectForKeyedSubscript:(id)k { return [self objectForKey:k]; }
+- (void)setObject:(id)o forKey:(id)k { if (k) { if (o) [_fields setObject:o forKey:k]; else [_fields removeObjectForKey:k]; } }
+- (void)setObject:(id)o forKeyedSubscript:(id)k { [self setObject:o forKey:k]; }
+- (NSArray *)allKeys { return [_fields allKeys]; }
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)c { [c encodeObject:_recordType forKey:@"recordType"]; [c encodeObject:_recordID forKey:@"recordID"]; [c encodeObject:_fields forKey:@"fields"]; }
+- (instancetype)initWithCoder:(NSCoder *)c {
+    if ((self = [super init])) { _recordType = [[c decodeObjectForKey:@"recordType"] copy]; _recordID = [[c decodeObjectForKey:@"recordID"] retain]; _fields = [[c decodeObjectForKey:@"fields"] mutableCopy] ?: [[NSMutableDictionary alloc] init]; }
+    return self;
+}
+- (void)dealloc { [_recordType release]; [_recordID release]; [_fields release]; [super dealloc]; }
+@end

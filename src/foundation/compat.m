@@ -7,6 +7,12 @@
  * safaribringup.md. */
 
 const void *APSEnvironmentProduction = @"APSEnvironmentProduction";
+const void *NSExtensionPointName = @"NSExtensionPointName";
+const void *NSExtensionPointIdentifier = @"NSExtensionPointIdentifier";
+const void *NSExtensionIdentifierName = @"NSExtensionIdentifierName";
+/* weak data import from AuthenticationServicesCore (not shipped): a real zero cell, so Safari's
+ * unguarded `ldr x4, [x8]` reads nil instead of faulting on a NULL address */
+const void *CPProfilePreferencesChangedNotification = 0;
 const void *NSAccessibilityBoundsForRangeParameterizedAttribute = @"NSAccessibilityBoundsForRangeParameterizedAttribute";
 const void *NSAccessibilityChildrenAttribute = @"NSAccessibilityChildrenAttribute";
 const void *NSAccessibilityDescriptionAttribute = @"NSAccessibilityDescriptionAttribute";
@@ -103,6 +109,8 @@ const void *kAXInterfaceDifferentiateWithoutColorKey = @"kAXInterfaceDifferentia
 const void *kAXInterfaceIncreaseContrastKey = @"kAXInterfaceIncreaseContrastKey";
 const void *kAXInterfaceReduceMotionKey = @"kAXInterfaceReduceMotionKey";
 const void *kAXSAccessibilityPreferenceDomain = @"kAXSAccessibilityPreferenceDomain";
+const void *kAXSEnhanceTextLegibilityChangedNotification = @"kAXSEnhanceTextLegibilityChangedNotification";
+const void *SSBSafeBrowsingEnabledStateDidChangeNotification = @"SSBSafeBrowsingEnabledStateDidChangeNotification";
 const void *kCAContextCIFilterBehavior = @"kCAContextCIFilterBehavior";
 const void *kCAContextPortNumber = @"kCAContextPortNumber";
 const void *kCACornerCurveCircular = @"kCACornerCurveCircular";

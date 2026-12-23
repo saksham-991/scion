@@ -221,6 +221,7 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
         if ((insn & 0xffff0000) == 0xdac10000 && ((insn >> 10) & 0x3f) <= 0x11) { jit->SetPC(pc + 4); return; }
         if (pauth(pc, insn)) return;
         fprintf(stderr, "scion: unsupported arm64 instruction %08x at pc=%llx\n", rd<uint32_t>(pc), (unsigned long long)pc);
+        if (getenv("SCION_CRASH_REGS")) dump_regs();
         hc_exit(126, 0, 0, 0, 0, 0);
     }
     /* ARMv8.3 pointer-auth branches, returns and loads: dynarmic doesn't decode them. No signature is ever
@@ -348,7 +349,28 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
     void ExceptionRaised(uint64_t pc, Dynarmic::A64::Exception e) override {
         if (e == Dynarmic::A64::Exception::Yield || e == Dynarmic::A64::Exception::WaitForEvent ||
             e == Dynarmic::A64::Exception::SendEvent || e == Dynarmic::A64::Exception::SendEventLocal || e == Dynarmic::A64::Exception::WaitForInterrupt) return;
-        fprintf(stderr, "scion: arm64 exception %d at pc=%llx\n", (int)e, (unsigned long long)pc); hc_exit(125, 0, 0, 0, 0, 0);
+        fprintf(stderr, "scion: arm64 exception %d at pc=%llx\n", (int)e, (unsigned long long)pc);
+        if (getenv("SCION_CRASH_REGS")) dump_regs();
+        if (getenv("SCION_CRASH_MEM")) {
+            uint64_t x19 = jit->GetRegister(19);
+            fprintf(stderr, "cache %llx:", (unsigned long long)x19);
+            for (uint64_t off = 0x1f50; off < 0x1f90; off += 8) {
+                uint64_t a = arm64_translate(x19 + off), v = 0;
+                if (valid(a, 8, false)) memcpy(&v, (void *)a, 8);
+                fprintf(stderr, " [%llx]=%llx", (unsigned long long)off, (unsigned long long)v);
+            }
+            fprintf(stderr, "\n");
+            for (Image *im : g_images) if (strstr(im->path.c_str(), "JavaScriptCore")) {
+                uint64_t base = (uint64_t)im->base, v;
+                fprintf(stderr, "jsc %s base=%llx\n", im->path.c_str(), (unsigned long long)base);
+                uint64_t a = arm64_translate(base + 0x1b09ca0); if (valid(a, 4, false)) { uint32_t w; memcpy(&w, (void *)a, 4); fprintf(stderr, "next_allocator_index=%u\n", w); }
+                a = arm64_translate(base + 0x1b1dd30); if (valid(a, 8, false)) { memcpy(&v, (void *)a, 8); fprintf(stderr, "first_segment=%llx\n", (unsigned long long)v); }
+                uint64_t x20 = jit->GetRegister(20), na = arm64_translate((x20 & ~3ull) + 0x24);
+                if (valid(na, 4, false)) { uint32_t w; memcpy(&w, (void *)na, 4); fprintf(stderr, "node %llx index=%u\n", (unsigned long long)x20, w); }
+                break;
+            }
+        }
+        hc_exit(125, 0, 0, 0, 0, 0);
     }
     /* mach thread_suspend/resume/get_state: the thread parks at a block boundary (or is already
      * blocked inside a hostcall) and publishes its registers in `snap` */
@@ -380,6 +402,7 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
         }
     }
     void deliver(int sig, int code, uint64_t addr);
+    void dump_regs();
     void sigreturn();
     void deliver_pending();
     void AddTicks(uint64_t) override {}
@@ -442,6 +465,20 @@ struct SigFrameArm {
     struct ducontext uc; uint64_t pad1;
     struct dmcontext_arm mc;
 };
+/* debugging: guest register file and x29 frame chain (SCION_CRASH_REGS) */
+void ArmEnv::dump_regs() {
+    fprintf(stderr, "scion: crash regs sp=%llx pstate=%x", (unsigned long long)jit->GetSP(), (unsigned)jit->GetPstate());
+    for (int i = 0; i <= 30; i++) fprintf(stderr, " x%d=%llx", i, (unsigned long long)jit->GetRegister(i));
+    fprintf(stderr, "\n");
+    for (uint64_t fp = jit->GetRegister(29); fp;) {
+        uint64_t a = arm64_translate(fp);
+        if (!valid(a, 16, false)) break;
+        uint64_t next, lr; memcpy(&next, (void *)a, 8); memcpy(&lr, (void *)(a + 8), 8);
+        fprintf(stderr, "  frame fp=%llx lr=%llx\n", (unsigned long long)fp, (unsigned long long)lr);
+        if (next <= fp || (next & 0xf)) break;
+        fp = next;
+    }
+}
 void ArmEnv::deliver(int sig, int code, uint64_t addr) {
     struct dsigaction a = g_sig[sig];
     if (a.flags & D_SA_RESETHAND) g_sig[sig].handler = 0;
@@ -449,18 +486,19 @@ void ArmEnv::deliver(int sig, int code, uint64_t addr) {
     if (a.handler <= 1) {
         if (dsig_default_ignored(sig) || (a.handler == 1 && sig != D_SIGSEGV && sig != D_SIGBUS)) return;
         fprintf(stderr, "scion: signal %d (pc=%llx addr=%llx)\n", sig, (unsigned long long)jit->GetPC(), (unsigned long long)addr);
-        if (getenv("SCION_CRASH_REGS")) { /* debugging: guest register file and x29 frame chain at the fault */
-            fprintf(stderr, "scion: crash regs sp=%llx pstate=%x", (unsigned long long)jit->GetSP(), (unsigned)jit->GetPstate());
-            for (int i = 0; i <= 30; i++) fprintf(stderr, " x%d=%llx", i, (unsigned long long)jit->GetRegister(i));
-            fprintf(stderr, "\n");
-            for (uint64_t fp = jit->GetRegister(29); fp;) {
-                uint64_t a = arm64_translate(fp);
-                if (!valid(a, 16, false)) break;
-                uint64_t next, lr; memcpy(&next, (void *)a, 8); memcpy(&lr, (void *)(a + 8), 8);
-                fprintf(stderr, "  frame fp=%llx lr=%llx\n", (unsigned long long)fp, (unsigned long long)lr);
-                if (next <= fp || (next & 0xf)) break;
-                fp = next;
+        if (getenv("SCION_CRASH_REGS")) dump_regs();
+        if (getenv("SCION_CRASH_MEM")) {
+            const int regs[] = {0, 1, 2, 19, 20, 22};
+            for (int r : regs) {
+                uint64_t g = jit->GetRegister(r), a = arm64_translate(g);
+                fprintf(stderr, "x%d %llx:", r, (unsigned long long)g);
+                for (int k = 0; k < 8; k++) { uint64_t v = 0; if (valid(a + 8 * k, 8, false)) memcpy(&v, (void *)(a + 8 * k), 8); fprintf(stderr, " %llx", (unsigned long long)v); }
+                fprintf(stderr, "\n");
             }
+            uint64_t s = jit->GetRegister(1), sa = arm64_translate(s);
+            char buf[96] = {0};
+            for (int k = 0; k < 95 && valid(sa + k, 1, false); k++) { memcpy(&buf[k], (void *)(sa + k), 1); if (!buf[k]) break; }
+            fprintf(stderr, "x1 as string: \"%s\"\n", buf);
         }
         hc_exit(128 + sig, 0, 0, 0, 0, 0);
     }

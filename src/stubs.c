@@ -272,6 +272,23 @@ void _os_log_fault_impl(void *dso, void *log, uint8_t type, const char *fmt, uin
 void _os_log_with_args(void *log, uint8_t type, const char *fmt, void *args, void *addr) {}
 char *xar_get_safe_path(void *f) { return 0; }
 
+/* ---------------- AccessibilityUtilities (libAccessibility), weak imports WebKit calls unchecked ---------------- */
+_Bool _AXSEnhanceTextLegibilityEnabled(void) { return 0; }
+
+/* ---------------- FamilyControls: no parental controls are configured ---------------- */
+_Bool FCSafariHasWebSiteRestrictions(void) { return 0; }
+
+/* ---------------- PerformanceAnalysis (kperf) signpost marks: instrumentation only ---------------- */
+void *PAMarkOperationStart(void *a, void *b, void *c, void *d) { return 0; }
+void PAMarkOperationEnd(void *a, void *b, void *c, void *d) {}
+
+/* ---------------- MobileGestalt: no device profile, answer the caller's default ---------------- */
+void MGRegisterForUpdates(void) {}
+void *MGCopyAnswer(const void *key) { return 0; }   /* no device profile: callers treat NULL as unknown */
+int32_t MGGetSInt32Answer(const void *key, int32_t def) { return def; }
+int64_t MGGetSInt64Answer(const void *key, int64_t def) { return def; }
+_Bool MGGetBoolAnswer(const void *key) { return 0; }
+
 /* ---------------- Carbon events and global hot keys: accepted, never fired
    ponytail: map RegisterEventHotKey to the host's RegisterHotKey when an app's shortcut matters ---------------- */
 static char g_event_target[16];

@@ -83,6 +83,9 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
         ui(UI_WINDOW_SET, _wid, UI_W_FRAME, (uint64_t)_info.x, (uint64_t)_info.y,
            (uint64_t)lround(r.size.width * _scale) | (uint64_t)lround(r.size.height * _scale) << 32), [self _mwRefresh];
     [g_windows_list() addObject:self];
+    if (getenv("SCION_WINDOW_LOG"))
+        fprintf(stderr, "[scion] window create %p id=%u %.0fx%.0f@%.0f,%.0f\n", self, _wid,
+                (double)r.size.width, (double)r.size.height, (double)r.origin.x, (double)r.origin.y);
     NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, _contentRect.size.width, _contentRect.size.height)];
     [self setContentView:v];
     [v release];
@@ -311,6 +314,8 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
     BOOL was = _isVisible;
     ui(UI_WINDOW_SET, _wid, UI_W_SHOW, (uint64_t)how, 0, 0);
     _isVisible = how != 0;
+    if (getenv("SCION_WINDOW_LOG"))
+        fprintf(stderr, "[scion] window %p id=%u show=%d key=%d visible=%d\n", self, _wid, how, (int)_isKey, (int)_isVisible);
     if (_isVisible && !was) { g_needs_update = YES; [_contentView setNeedsLayout:YES]; [self _mwSetNeedsRender]; }
     if (how == 2) {
         [self _mwGeometry];

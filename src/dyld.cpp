@@ -55,6 +55,23 @@ Image *map_image(const std::string &path, uint32_t want) {
     im->mh = (uint8_t *)im->file + off;
     ScionMachoLayout lay;
     if (const char *err = scion_macho_commands(im->mh, n, im, on_command, &lay)) { g_load_err = err; delete im; return nullptr; }
+    /* LC_SYMTAB: the complete nlist symbol table, including symbols the export trie omits */
+    {
+        const mh64 *h = (const mh64 *)im->mh;
+        uint64_t rel = sizeof(mh64);
+        for (uint32_t i = 0; i < h->ncmds && rel + 8 <= n; i++) {
+            const uint32_t *c = (const uint32_t *)(im->mh + rel);
+            if (c[1] < 8 || rel + c[1] > n) break;
+            if (c[0] == 0x2 /* LC_SYMTAB */ && c[1] >= 24) {
+                uint64_t symoff = c[2], nsyms = c[3], stroff = c[4], strsize = c[5];
+                if (symoff + nsyms * 16 <= n && stroff + strsize <= n) {
+                    im->nlist_off = (uint32_t)symoff; im->nlist_count = (uint32_t)nsyms;
+                    im->strtab_off = (uint32_t)stroff; im->strtab_size = (uint32_t)strsize;
+                }
+            }
+            rel += c[1];
+        }
+    }
     uint64_t lo = lay.lo, hi = lay.hi;
     im->arm = lay.arm;
     if (!im->unixthread && im->entry) {
@@ -94,6 +111,7 @@ bool guest_pc(uint64_t pc) {
     return false;
 }
 uint64_t g_missing_stub; /* address that reports an unimplemented import if called */
+uint64_t missing_import_stub(const char *name); /* a per-import one, when the platform can make it */
 std::vector<std::string> g_missing;
 std::set<std::string> g_missing_weak; /* weak imports bound to NULL (an app calls them only where the OS is new enough) */
 
@@ -108,15 +126,44 @@ static uint64_t find_export(Image *im, const std::string &name, int depth = 0) {
         if (im->dep_reexport[i]) if (uint64_t v = find_export(im->deps[i], name, depth + 1)) return v;
     return 0;
 }
+/* nlist (LC_SYMTAB) lookup: the full symbol table, including local and non-exported symbols.
+ * dyld never needs it, but Apple images import their own unexported symbols (Safari does for
+ * _OBJC_CLASS_$_WebBookmarkProxy and friends), which the export trie does not list. */
+struct nlist64 { uint32_t n_strx; uint8_t n_type, n_sect; uint16_t n_desc; uint64_t n_value; };
+static uint64_t find_nlist(Image *im, const std::string &name, bool exported_only) {
+    if (!im || !im->nlist_count) return 0;
+    auto c = im->nlist_cache.find(name);
+    if (c != im->nlist_cache.end()) return c->second;
+    const nlist64 *nl = (const nlist64 *)(im->mh + im->nlist_off);
+    const char *str = (const char *)im->mh + im->strtab_off;
+    uint64_t found = 0;
+    for (uint32_t i = 0; i < im->nlist_count; i++) {
+        const nlist64 &e = nl[i];
+        if ((e.n_type & 0xe0) || (e.n_type & 0x0e) != 0x0e || !e.n_value) continue; /* not a defined section symbol */
+        if (exported_only && !(e.n_type & 0x01)) continue;
+        if (e.n_strx >= im->strtab_size) continue;
+        const char *s = str + e.n_strx;
+        size_t room = im->strtab_size - e.n_strx;
+        if (!memchr(s, 0, room)) continue; /* unterminated name: malformed table */
+        if (name == s) { found = im->vm(e.n_value); break; }
+    }
+    im->nlist_cache[name] = found;
+    return found;
+}
 /* two-level lookup by library ordinal; scion falls back to a flat search because its libraries
  * do not always place a symbol in the same dylib Apple does */
 static uint64_t resolve(Image &im, int ord, const char *name, bool weak = false) {
     Image *target = ord > 0 && ord <= (int)im.deps.size() ? im.deps[ord - 1] : ord == 0 ? &im : ord == -1 ? g_main : nullptr;
-    bool log = !strncmp(name, "__CFBundleCopy", 14) || strstr(name, "NSSpellChecker") != nullptr;
+    const char *dbg = getenv("SCION_RESOLVE_DEBUG");
+    bool log = (dbg && strstr(name, dbg)) || !strncmp(name, "__CFBundleCopy", 14) || strstr(name, "NSSpellChecker") != nullptr;
     if (uint64_t v = find_export(target, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, target ? target->path.c_str() : "(none)"); return v; }
+    /* ordinal 0 is the importing image itself (and -1 the main executable): the symbol can be
+     * defined there without being exported, visible only through the nlist table */
+    if (target == &im || target == g_main)
+        if (uint64_t v = find_nlist(target, name, target != &im)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s (nlist)\n", name, ord, (unsigned long long)v, target->path.c_str()); return v; }
     for (Image *i : g_images) if (i != target) if (uint64_t v = find_export(i, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, i->path.c_str()); return v; }
-    if (log) TRACE("resolve %s ord=%d -> missing\n", name, ord);
-    if (weak) { g_missing_weak.insert(name); return 0; } /* weak import not provided: NULL, like dyld */
+    if (log) TRACE("resolve %s ord=%d -> missing (weak=%d)\n", name, ord, (int)weak);
+    if (weak) { if (log) TRACE("resolve %s ord=%d -> NULL (weak)\n", name, ord); g_missing_weak.insert(name); return 0; } /* weak import not provided: NULL, like dyld */
     /* predicates that only gate optional work: answer false instead of exiting */
     if (g_return0_stub && !strcmp(name, "_os_signpost_enabled")) return g_return0_stub;
     /* CoreFoundation's long tail: answer 0/NULL instead of exiting. Callers null-check CF
@@ -132,7 +179,9 @@ static uint64_t resolve(Image &im, int ord, const char *name, bool weak = false)
         return 0;
     }
     g_missing.push_back(name);
-    return g_missing_stub;
+    uint64_t stub = missing_import_stub(name);
+    if (log) TRACE("resolve %s ord=%d -> missing stub %llx\n", name, ord, (unsigned long long)stub);
+    return stub;
 }
 
 static std::string dir_of(const std::string &p) { size_t k = p.find_last_of("\\/"); return k == std::string::npos ? "." : p.substr(0, k); }
@@ -155,6 +204,7 @@ static std::string locate(const std::string &name, Image *loader) {
         {"libc++abi", "libc++.1"}, {"libc++", "libc++.1"},
         {"libswiftUniformTypeIdentifiers", "UniformTypeIdentifiers"},   /* the Swift overlay ships inside scion's framework */
         {"libswiftIOKit", "AppKit"},
+        {"Accounts", "libSystem.B"},   /* not shipped: soft-linked through dlopen, no symbols found */
     };
     if (!name.rfind("@rpath/", 0)) {
         std::vector<std::string> rp = loader->rpaths;

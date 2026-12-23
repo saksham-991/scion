@@ -209,6 +209,7 @@ HC hc_xattr(A op, A fd, A path, A name, A buf, A size) {
 }
 
 /* ======================================================================= memory */
+static void maps_changed(uint64_t a, uint64_t n);
 /* Guest memory without a fixed address goes below 2^39, from 4 GB up, as on macOS arm64: guest code (JS engines,
  * emulators) checks that its pointers fit in 39 bits. ponytail: a moving cursor and MAP_FIXED_NOREPLACE probes */
 static void *low_map(size_t n, int prot, int flags, int fd, off_t off) {
@@ -225,7 +226,9 @@ static void *low_map(size_t n, int prot, int flags, int fd, off_t off) {
 }
 void *image_alloc(uint64_t at, uint64_t len) {
     void *p = at ? mmap((void *)at, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) : MAP_FAILED;
-    return p != MAP_FAILED ? p : low_map(len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) p = low_map(len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p) maps_changed((uint64_t)p, len);
+    return p;
 }
 const uint8_t *host_map_file(const std::string &path, size_t *size) {
     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC); if (fd < 0) return nullptr;
@@ -240,6 +243,7 @@ bool host_map_segment(void *dst, uint64_t len, const std::string &path, uint64_t
     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC); if (fd < 0) return false;
     void *p = mmap(dst, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)off);   /* noexec mounts refuse */
     close(fd);
+    if (p == dst) maps_changed((uint64_t)dst, len);
     return p == dst;
 }
 void *low_alloc(size_t n, DWORD, DWORD) { return low_map(n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }
@@ -251,12 +255,24 @@ static std::mutex g_maps_mu;
 static std::vector<MapRegion> g_maps;
 static std::vector<std::pair<uint64_t, uint64_t>> g_maps_dirty;   /* [lo, hi) changed since the copy */
 static bool g_maps_loaded;
+static std::vector<MapRegion> g_maps_neg;   /* pages answered "no" since the last maps_load */
+static uint64_t g_last_noread_retry_ms;
+static uint64_t maps_now_ms() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000; }
 static void maps_changed(uint64_t a, uint64_t n) {
-    { std::lock_guard<std::mutex> l(g_maps_mu); g_maps_dirty.push_back({a, a + n}); }
+    n = (n + 0xFFFull) & ~(uint64_t)0xFFFull;
+    {
+        std::lock_guard<std::mutex> l(g_maps_mu);
+        if (g_maps_dirty.size() >= 65536) { g_maps_dirty.clear(); g_maps_dirty.push_back({0, ~0ull}); }
+        else g_maps_dirty.push_back({a, a + n});
+        /* a page answered "no" may have become mapped: forget it */
+        for (size_t i = 0; i < g_maps_neg.size();)
+            if (g_maps_neg[i].lo < a + n && a < g_maps_neg[i].hi) { g_maps_neg[i] = g_maps_neg.back(); g_maps_neg.pop_back(); }
+            else i++;
+    }
     if (g_guest_arm) arm64_mem_changed();
 }
 static void maps_load() {
-    g_maps.clear(); g_maps_dirty.clear(); g_maps_loaded = true;
+    g_maps.clear(); g_maps_dirty.clear(); g_maps_neg.clear(); g_maps_loaded = true;
     FILE *f = fopen("/proc/self/maps", "r"); if (!f) return;
     char line[512];
     while (fgets(line, sizeof line, f)) {
@@ -268,18 +284,43 @@ static void maps_load() {
 }
 bool host_mem_query(uint64_t a, uint64_t *lo, uint64_t *hi, int *prot) {
     std::lock_guard<std::mutex> l(g_maps_mu);
-    if (!g_maps_loaded || g_maps_dirty.size() > 64) maps_load();
+    /* reload only when the cached map may be stale for this address (a miss, a dirty overlap or a no-read answer:
+       the loop below retries after maps_load); a large dirty list alone is no reason to re-read /proc/self/maps on
+       every code read, or JIT compilation of launch code crawls. 65536 keeps the dirty list bounded. */
+    if (!g_maps_loaded) maps_load();
+    for (auto &r : g_maps_neg) if (a >= r.lo && a < r.hi) {   /* answered "no" since the last maps_load... */
+        bool stale = false;
+        for (auto &d : g_maps_dirty) if (d.first < r.hi && r.lo < d.second) { stale = true; break; }
+        if (!stale) return false;   /* ...and nothing changed there since */
+    }
+    uint64_t reloads = 0; int reason = 0;
     for (int pass = 0; pass < 2; pass++) {
-        if (pass) maps_load();
+        if (pass) {
+            bool retry = !g_maps_dirty.empty();
+            /* an inaccessible region may since have been opened by the host itself (malloc grows a thread's arena
+               with mprotect), which marks nothing dirty: retry, but at most every 100 ms, not per read */
+            if (!retry && reason == 3) {
+                uint64_t n = maps_now_ms();
+                if (n - g_last_noread_retry_ms >= 100) { g_last_noread_retry_ms = n; retry = true; }
+            }
+            if (!retry) break;
+            if (getenv("SCION_MAPS_DEBUG")) {
+                reloads++;
+                fprintf(stderr, "maps reload #%llu a=%llx dirty=%zu reason=%d\n", (unsigned long long)reloads, (unsigned long long)a, g_maps_dirty.size(), reason);
+            }
+            maps_load();
+        }
         auto it = std::upper_bound(g_maps.begin(), g_maps.end(), a, [](uint64_t x, const MapRegion &r) { return x < r.lo; });
-        if (it == g_maps.begin() || a >= (--it)->hi) continue;
+        if (it == g_maps.begin() || a >= (--it)->hi) { reason = 1; continue; }
         bool stale = false;
         for (auto &d : g_maps_dirty) if (d.first < it->hi && it->lo < d.second) { stale = true; break; }
-        if (stale) continue;
-        /* an inaccessible region may since have been opened by the host itself (malloc grows a thread's arena with
-           mprotect), which marks nothing dirty: look again before answering no */
-        if (!pass && !(it->prot & D_PROT_READ)) continue;
+        if (stale) { reason = 2; continue; }
+        if (!pass && !(it->prot & D_PROT_READ)) { reason = 3; continue; }
         *lo = it->lo; *hi = it->hi; *prot = it->prot; return true;
+    }
+    if (reason == 1) {   /* unmapped: remember the page until a mapping changes, so the next read is free */
+        g_maps_neg.push_back({a & ~0xFFFull, (a & ~0xFFFull) + 0x1000});
+        if (g_maps_neg.size() > 8192) g_maps_neg.clear();
     }
     return false;
 }
@@ -298,7 +339,7 @@ HC hc_mmap(A addr, A len, A prot, A flags, A fd, A off) {
         if (!p) p = MAP_FAILED;
     }
     if (p == MAP_FAILED) return derr();
-    if (flags & D_MAP_FIXED) maps_changed((uint64_t)p, (uint64_t)len);   /* it may replace mappings; one in a hole changes no answer */
+    maps_changed((uint64_t)p, (uint64_t)len);   /* new (or replaced) mappings invalidate cached answers */
     return (A)p;
 }
 HC hc_munmap(A addr, A len, A, A, A, A) {
@@ -344,7 +385,30 @@ HC hc_alias(A dst, A len, A src, A fixed, A cur, A) {
 
 /* ======================================================================= process, time */
 HC hc_getpid(A, A, A, A, A, A) { return getpid(); }
+/* Missing strong imports share no silent stub: each gets its own thunk encoding an index in x0, so a call reports
+ * which import it was (with 5686 of them, "exit(x0 & 0xff)" says nothing). */
+static std::vector<std::string> g_named_imports;
+uint64_t missing_import_stub(const char *name) {
+    if (!g_guest_arm) return g_missing_stub;
+    static uint32_t *page; static size_t used;
+    if (!page) page = (uint32_t *)image_alloc(0, 0x20000);
+    if (!page || used >= 0x20000 / 16) return g_missing_stub;
+    uint32_t code = 0x53430000u + (uint32_t)g_named_imports.size();
+    g_named_imports.emplace_back(name);
+    if (getenv("SCION_IMPORT_LIST")) fprintf(stderr, "[scion] import %zu: %s\n", g_named_imports.size() - 1, name);
+    uint32_t *p = page + used * 4;
+    p[0] = 0xD2A00000u | (0x5343u << 5);         /* movz x0, #0x5343, lsl #16 */
+    p[1] = 0xF2800000u | ((code & 0xffff) << 5); /* movk x0, #index */
+    p[2] = 0xD4000001u | (HC_exit << 5);         /* svc #HC_exit */
+    p[3] = 0xD65F03C0u;                         /* ret */
+    used++;
+    return (uint64_t)p;
+}
 HCABI A hc_exit(A code, A, A, A, A, A) {
+    if ((uint32_t)code >= 0x53430000u && (uint32_t)code - 0x53430000u < g_named_imports.size()) {
+        fprintf(stderr, "[scion] called missing import: %s\n", g_named_imports[(uint32_t)code - 0x53430000u].c_str());
+        code = 126;
+    }
     TRACE("exit(%lld)\n", (long long)code);
     if (g_guest_arm) arm64_exit();
     if (g_trace) for (auto &m : g_missing) fprintf(stderr, "[scion] unimplemented import: %s\n", m.c_str());
@@ -457,6 +521,11 @@ static std::vector<struct gthread *> g_threads;   /* mach thread port = 0x1000 +
 static struct gthread *alloc_gthread() {
     struct gthread *t = (struct gthread *)mmap(nullptr, sizeof(struct gthread), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     t->tsd[0] = (uint64_t)t;   /* Darwin: slot 0 = pthread self */
+    /* Darwin keeps a unique per-thread token in TSD slot 3: libpas's inline os_unfair_lock fast path
+     * stores [TPIDRRO_EL0+0x18] as the owner and compares it in assert_owner, so it must be nonzero
+     * and unique or every thread's casa(0 -> 0) "acquires" the same lock. */
+    static std::atomic<uint32_t> thread_token{1};
+    t->tsd[3] = thread_token.fetch_add(1);
     t->handle = (uint64_t)new HostThread;
     std::lock_guard<std::mutex> l(g_thrmu);
     t->port = 0x1000 + (uint32_t)g_threads.size();
@@ -786,7 +855,7 @@ HC hc_dl(A op, A a, A b, A, A, A) {
         for (Image *i : g_images) if (i->dpath == name || i->install_name == name) return (A)i;
         struct stat st;
         std::string f = name[0] != '@' && !stat(name.c_str(), &st) && S_ISREG(st.st_mode) ? name : locate_dl(name);
-        if (f.empty()) { g_dlerr = "dlopen(" + name + ", 1): image not found"; return 0; }
+        if (f.empty()) { g_dlerr = "dlopen(" + name + ", 1): image not found"; TRACE("dlopen %s failed: image not found\n", name.c_str()); return 0; }
         for (Image *i : g_images) if (i->path == f) return (A)i;
         size_t before = g_images.size();
         Image *im = load_dl(f);
@@ -805,9 +874,13 @@ HC hc_dl(A op, A a, A b, A, A, A) {
                 if (i->path.find("libSystem") != std::string::npos) { sys = i; continue; }
                 if (uint64_t v = dl_sym(i, n)) return (A)v;
             }
-            return sys ? (A)dl_sym(sys, n) : 0;
+            uint64_t v = sys ? dl_sym(sys, n) : 0;
+            if (!v) TRACE("dlsym(RTLD_DEFAULT, %s) -> NULL\n", n.c_str());
+            return (A)v;
         }
-        return (A)dl_sym((Image *)a, n);
+        uint64_t r = dl_sym((Image *)a, n);
+        if (!r) TRACE("dlsym(%s, %s) -> NULL\n", ((Image *)a)->path.c_str(), n.c_str());
+        return (A)r;
     }
     if (op == 2) {   /* dladdr */
         uint64_t x = (uint64_t)a; DlInfo *d = (DlInfo *)b;

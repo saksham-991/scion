@@ -112,6 +112,11 @@ CGColorSpaceRef CGColorSpaceCreateDeviceRGB(void) { return space(3); }
 CGColorSpaceRef CGColorSpaceCreateDeviceGray(void) { return space(1); }
 CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef n) { return space([(NSString *)n rangeOfString:@"Gray"].location != NSNotFound ? 1 : 3); }
 size_t CGColorSpaceGetNumberOfComponents(CGColorSpaceRef s) { return s ? ((_MWCGColorSpace *)s)->_n : 0; }
+bool CGColorSpaceEqualToColorSpace(CGColorSpaceRef a, CGColorSpaceRef b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    return ((_MWCGColorSpace *)a)->_n == ((_MWCGColorSpace *)b)->_n;
+}
 CGColorSpaceRef CGColorSpaceRetain(CGColorSpaceRef s) { if (s) [(id)s retain]; return s; }
 void CGColorSpaceRelease(CGColorSpaceRef s) { if (s) [(id)s release]; }
 
@@ -132,6 +137,8 @@ CGRect CGDisplayBounds(CGDirectDisplayID d) { /* CoreGraphics: top-left origin *
 }
 size_t CGDisplayPixelsWide(CGDirectDisplayID d) { NSScreen *s = screen(d); return (size_t)lround(s.frame.size.width * s.backingScaleFactor); }
 size_t CGDisplayPixelsHigh(CGDirectDisplayID d) { NSScreen *s = screen(d); return (size_t)lround(s.frame.size.height * s.backingScaleFactor); }
+CGError CGDisplayRegisterReconfigurationCallback(void *cb, void *info) { return kCGErrorSuccess; }   /* accepted, never fired */
+CGError CGDisplayRemoveReconfigurationCallback(void *cb, void *info) { return kCGErrorSuccess; }
 CGError CGDisplayHideCursor(CGDirectDisplayID d) { [NSCursor hide]; return kCGErrorSuccess; }
 CGError CGDisplayShowCursor(CGDirectDisplayID d) { [NSCursor unhide]; return kCGErrorSuccess; }
 CGError CGWarpMouseCursorPosition(CGPoint p) {

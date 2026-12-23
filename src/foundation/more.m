@@ -971,6 +971,8 @@ static NSURLCache *g_url_cache;
 + (void)setSharedURLCache:(NSURLCache *)c { @synchronized(self) { [c retain]; [g_url_cache release]; g_url_cache = c; } }
 - (instancetype)initWithMemoryCapacity:(NSUInteger)m diskCapacity:(NSUInteger)d diskPath:(NSString *)p { if ((self = [super init])) { _mem = m; _disk = d; } return self; }
 - (instancetype)initWithMemoryCapacity:(NSUInteger)m diskCapacity:(NSUInteger)d directoryURL:(NSURL *)u { return [self initWithMemoryCapacity:m diskCapacity:d diskPath:nil]; }
+/* CFURLCache is toll-free bridged with NSURLCache */
+- (id)_CFURLCache { return self; }
 - (NSCachedURLResponse *)cachedResponseForRequest:(NSURLRequest *)r { return nil; }
 - (void)storeCachedResponse:(NSCachedURLResponse *)c forRequest:(NSURLRequest *)r {}
 - (void)removeCachedResponseForRequest:(NSURLRequest *)r {}

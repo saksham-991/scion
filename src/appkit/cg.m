@@ -153,6 +153,12 @@ double CGDisplayModeGetRefreshRate(CGDisplayModeRef m) { return m ? ((_MWDisplay
 size_t CGDisplayModeGetWidth(CGDisplayModeRef m) { return m ? ((_MWDisplayMode *)m)->_w : 0; }
 size_t CGDisplayModeGetHeight(CGDisplayModeRef m) { return m ? ((_MWDisplayMode *)m)->_h : 0; }
 void CGDisplayModeRelease(CGDisplayModeRef m) { if (m) [(id)m release]; }
+bool CGDisplayUsesForceToGray(void) { return false; } /* accessibility grayscale off */
+uint32_t CGDisplayIDToOpenGLDisplayMask(CGDirectDisplayID d) { return d >= 1 && d <= 32 ? (1u << (d - 1)) : 0; }
+CGSize CGDisplayScreenSize(CGDirectDisplayID d) {
+    NSSize pt = screen(d).frame.size; /* points are 1/72 inch -> millimetres */
+    return CGSizeMake(pt.width * 25.4 / 72.0, pt.height * 25.4 / 72.0);
+}
 
 /* ======================================================================= CVDisplayLink: a thread that waits for each refresh */
 struct __CVDisplayLink {

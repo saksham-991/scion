@@ -23,9 +23,10 @@ taskset -c 0-2 nice -n 15 clang $G -ffreestanding -std=c11 $W -Wno-deprecated-no
 taskset -c 0-2 nice -n 15 clang $G -ffreestanding -std=c11 $W -Wno-deprecated-non-prototype -c libc.c -o $T/libc.o
 taskset -c 0-2 nice -n 15 clang $G -isysroot $SDK -std=c11 $W -c libc_ext.c -o $T/libc_ext.o
 taskset -c 0-2 nice -n 15 clang $G -isysroot $SDK -std=c11 $W -Wno-deprecated-declarations -c stubs.c -o $T/stubs.o
+taskset -c 0-2 nice -n 15 clang -target arm64-apple-macos11 -c swiftstubs.s -o $T/swiftstubs.o
 taskset -c 0-2 nice -n 15 ld64.lld -dylib -arch arm64 -platform_version macos 11.0 11.0 \
   -install_name /usr/lib/libSystem.B.dylib -o $T/ls_arm64.dylib \
-  $T/libsystem.o $T/xpc.o $T/dispatch.o $T/libc.o $T/libc_ext.o $T/stubs.o $OUT/*.o
+  $T/libsystem.o $T/xpc.o $T/dispatch.o $T/libc.o $T/libc_ext.o $T/stubs.o $T/swiftstubs.o $OUT/*.o
 llvm-lipo ../bin/lib/libSystem.B.dylib -thin arm64 -output $T/old_arm64.dylib
 REF=/home/UKE/safaribringup/safari-quest/tmp/libSystem.B.dylib.orig
 [ -f $REF ] && llvm-lipo $REF -thin arm64 -output $T/ref_arm64.dylib || cp $T/old_arm64.dylib $T/ref_arm64.dylib

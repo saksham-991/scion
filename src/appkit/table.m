@@ -73,6 +73,8 @@
 
 /* ======================================================================= NSScroller */
 NSNotificationName const NSPreferredScrollerStyleDidChangeNotification = @"NSPreferredScrollerStyleDidChangeNotification";
+/* private AppKit function WebKit calls to pick overlay vs legacy scrollbars */
+NSScrollerStyle _NSRecommendedScrollerStyle(void) { return [NSScroller preferredScrollerStyle]; }
 @implementation NSScroller { NSScrollerPart _hit; CGFloat _grab; }
 + (CGFloat)scrollerWidthForControlSize:(NSControlSize)s scrollerStyle:(NSScrollerStyle)st { return st == NSScrollerStyleOverlay ? 11 : 15; }
 + (CGFloat)scrollerWidth { return 15; }
@@ -793,6 +795,8 @@ static id key_of(id item) { return item ? [NSValue valueWithPointer:item] : [NSN
 - (void)setDropItem:(id)i dropChildIndex:(NSInteger)c {}
 @end
 
+/* Safari reads this AppKit notification-name constant as data (not a function): it must be a real NSString */
+NSString *const NSTableViewCurrentRowSizeStyleDidChange = @"NSTableViewCurrentRowSizeStyleDidChange";
 NSNotificationName const NSTableViewSelectionDidChangeNotification = @"NSTableViewSelectionDidChangeNotification",
     NSTableViewSelectionIsChangingNotification = @"NSTableViewSelectionIsChangingNotification",
     NSTableViewColumnDidMoveNotification = @"NSTableViewColumnDidMoveNotification", NSTableViewColumnDidResizeNotification = @"NSTableViewColumnDidResizeNotification",

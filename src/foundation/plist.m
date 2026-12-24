@@ -547,11 +547,22 @@ const char *class_getImageName(Class c);
 void *dlopen(const char *, int);
 static NSMutableDictionary *bundles_by_path; /* every bundle made, so a path gives back the same object */
 @implementation NSBundle { NSString *_path; NSDictionary *_info; NSMutableDictionary *_tables; BOOL _loaded; }
+/* Darwin paths (/System/Library/Frameworks/...) name this install's tree under a host root: the prefix
+   of the executable before /System/. Used when an absolute path does not exist as given. */
+static NSString *host_root(void) {
+    char **av = *_NSGetArgv();
+    NSString *exe = av && av[0] ? [NSString stringWithUTF8String:av[0]] : @"";
+    NSRange sys = [exe rangeOfString:@"/System/"];
+    return sys.location != NSNotFound ? [exe substringToIndex:sys.location] : nil;
+}
 static NSString *bundle_root_of_executable(NSString *exe) {
-    /* .../X.app/Contents/MacOS/X -> .../X.app; .../Y.framework/Versions/A/Y -> .../Y.framework/Versions/A */
+    /* .../X.app/Contents/MacOS/X -> .../X.app; .../Y.framework/Versions/A/Y -> .../Y.framework
+       (a framework's bundle is its root, not the Versions/A directory) */
     NSString *dir = [exe stringByDeletingLastPathComponent];
     if ([[dir lastPathComponent] isEqualToString:@"MacOS"] && [[[dir stringByDeletingLastPathComponent] lastPathComponent] isEqualToString:@"Contents"])
         return [[dir stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+    for (NSString *q = dir; [q length] > 1; q = [q stringByDeletingLastPathComponent])
+        if ([[q pathExtension] isEqualToString:@"framework"]) return q;
     return dir;
 }
 + (NSBundle *)mainBundle {
@@ -601,8 +612,13 @@ static NSString *bundle_root_for_path(NSString *p) {
 - (instancetype)initWithURL:(NSURL *)u { return [self initWithPath:[u path]]; }
 - (instancetype)initWithPath:(NSString *)p {
     BOOL dir = NO;
-    if (p && [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir] && !dir) p = bundle_root_for_path(p);
-    if (!p || ![[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir] || !dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (p && ![fm fileExistsAtPath:p isDirectory:&dir]) {
+        NSString *root = [p hasPrefix:@"/"] ? host_root() : nil;
+        if (root && ![p hasPrefix:root]) { NSString *t = [root stringByAppendingString:p]; if ([fm fileExistsAtPath:t isDirectory:&dir]) p = t; }
+    }
+    if (p && [fm fileExistsAtPath:p isDirectory:&dir] && !dir) p = bundle_root_for_path(p);
+    if (!p || ![fm fileExistsAtPath:p isDirectory:&dir] || !dir) {
         if (getenv("SCION_BUNDLE_LOG")) {
             extern long write(int, const void *, unsigned long);
             char b[512]; int n = snprintf(b, sizeof b, "SCION_BUNDLE: nil for %s\n", p ? [p UTF8String] : "(null)");
@@ -660,6 +676,20 @@ static NSString *bundle_root_for_path(NSString *p) {
     return [[NSFileManager defaultManager] fileExistsAtPath:c] ? c : _path;
 }
 - (NSURL *)resourceURL { return [NSURL fileURLWithPath:[self resourcePath] isDirectory:YES]; }
+/* the bundle that encloses this one (a framework inside an app's Frameworks directory -> the app) */
+- (NSBundle *)containingBundle {
+    NSString *p = [_path stringByDeletingLastPathComponent];
+    while (p.length > 1) {
+        NSString *ext = [p pathExtension];
+        if ([ext isEqualToString:@"app"] || [ext isEqualToString:@"framework"] || [ext isEqualToString:@"bundle"] ||
+            [ext isEqualToString:@"plugin"] || [ext isEqualToString:@"xpc"] || [ext isEqualToString:@"appex"])
+            return [NSBundle bundleWithPath:p];
+        p = [p stringByDeletingLastPathComponent];
+    }
+    /* this install keeps the frameworks flat: the app is the only enclosing bundle there is */
+    NSBundle *main = [NSBundle mainBundle];
+    return main != self ? main : nil;
+}
 - (NSDictionary *)infoDictionary {
     @synchronized(self) {
         if (!_info) {

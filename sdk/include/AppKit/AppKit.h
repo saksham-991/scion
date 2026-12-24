@@ -741,7 +741,7 @@ APPKIT_EXTERN NSNotificationName const NSViewFrameDidChangeNotification, NSViewB
 - (void)orderFrontStandardAboutPanel:(nullable id)s; - (void)orderFrontStandardAboutPanelWithOptions:(NSDictionary *)o; - (void)orderFrontCharacterPalette:(nullable id)s;
 - (void)registerForRemoteNotifications; - (void)registerServicesMenuSendTypes:(NSArray *)s returnTypes:(NSArray *)r;
 - (void)enumerateWindowsWithOptions:(NSUInteger)o usingBlock:(void (^)(NSWindow *w, BOOL *stop))b;
-- (void)setWindowsMenu:(NSMenu *)m; - (void)addWindowsItem:(NSWindow *)w title:(NSString *)t filename:(BOOL)f;
+- (void)setWindowsMenu:(NSMenu *)m; - (void)addWindowsItem:(NSWindow *)w title:(NSString *)t filename:(NSString *)f;
 - (void)toggleTouchBarCustomizationPalette:(nullable id)s;
 @end
 APPKIT_EXTERN NSApplication *NSApp;

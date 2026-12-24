@@ -32,7 +32,9 @@ static void add(Expr *e, int var, double c) {
     e->v[e->n] = var; e->c[e->n] = c; e->n++;
 }
 static NSRect rect_in_root(Sys *s, id item) {
+    if (!item) return NSZeroRect;
     if ([item isKindOfClass:[NSLayoutGuide class]]) { NSView *o = [item owningView]; return o ? [o convertRect:o.bounds toView:s->root] : NSZeroRect; }
+    if (![item isKindOfClass:[NSView class]]) return NSZeroRect; /* not a view: a constant zero, don't message foreign objects */
     NSView *v = item;
     return v == s->root ? v.bounds : [v convertRect:v.bounds toView:s->root];
 }
@@ -43,6 +45,7 @@ static void down(Sys *s, NSRect r, double *top, double *bottom) {
 /* e += m * attribute(item) */
 static void attr(Sys *s, Expr *e, id item, NSLayoutAttribute a, double m) {
     if (!item || a == NSLayoutAttributeNotAnAttribute) return;
+    if (![item isKindOfClass:[NSView class]] && ![item isKindOfClass:[NSLayoutGuide class]]) return; /* invalid constraint item */
     /* a guide of a variable view moves with it: its edges are the owner's, inset (the safe area) */
     double off_lo = 0, off_hi = 0;
     if ([item isKindOfClass:[NSLayoutGuide class]] && [item owningView] && [s->views indexOfObjectIdenticalTo:[item owningView]] != NSNotFound) {

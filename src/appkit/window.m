@@ -20,7 +20,7 @@ static NSRect px2pt(int x, int y, int w, int h, CGFloat sc) {
 /* ======================================================================= NSWindow */
 @interface NSWindow () {
     uint32_t _wid; uint64_t _hwnd; MwWindowInfo _info; NSRect _frameRect, _contentRect; CGFloat _scale;
-    BOOL _isKey, _isVisible, _isMini, _isFS, _closed, _needsRender; NSString *_frameAutosaveName; NSResponder *_first; NSView *_mouseDownView; NSMutableSet *_inside; NSRect _unzoomed;
+    BOOL _isKey, _isVisible, _isMini, _isFS, _closed, _needsRender; NSString *_frameAutosaveName; NSResponder *_first; NSView *_mouseDownView; NSMutableSet *_inside; NSRect _unzoomed; NSUndoManager *_undo;
 }
 @end
 
@@ -38,7 +38,11 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
     {"windowDidUpdate:", &NSWindowDidUpdateNotification},
 };
 
-@implementation NSWindow
+@implementation NSWindow {
+    NSWindowAnimationBehavior _animationBehavior;
+}
+- (NSWindowAnimationBehavior)animationBehavior { return _animationBehavior; }
+- (void)setAnimationBehavior:(NSWindowAnimationBehavior)b { _animationBehavior = b; }
 + (BOOL)allowsAutomaticWindowTabbing { return NO; }
 + (void)setAllowsAutomaticWindowTabbing:(BOOL)f { }
 + (NSRect)frameRectForContentRect:(NSRect)r styleMask:(NSWindowStyleMask)s {
@@ -98,7 +102,7 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
     [_contentView _mwSetWindow:nil];
     [_contentView release]; [_title release]; [_inside release]; [_backgroundColor release]; [_contentViewController release];
     [_subtitle release]; [_representedFilename release]; [_frameAutosaveName release]; [_representedURL release];
-    [_toolbar release]; [_appearance release]; [_colorSpace release];
+    [_appearance release]; [_colorSpace release]; [_undo release];
     [super dealloc];
 }
 - (uint32_t)_mwId { return _wid; }
@@ -131,6 +135,7 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
     CGFloat oldScale = _scale;
     if ([self _mwRefresh]) {
         [_contentView setFrame:NSMakeRect(0, 0, _contentRect.size.width, _contentRect.size.height)];
+        if ([self _mwToolbar]) [self _mwLayoutToolbar];
         [_contentView layoutSubtreeIfNeeded];
         [self _mwPost:NSWindowDidResizeNotification];
     } else if (!NSEqualPoints(oldFrame.origin, _frameRect.origin)) [self _mwPost:NSWindowDidMoveNotification];
@@ -198,6 +203,7 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
     [v setFrame:NSMakeRect(0, 0, _contentRect.size.width, _contentRect.size.height)];
     [v setNextResponder:self];
     [v _mwSetWindow:self];
+    if ([self _mwToolbar]) [self _mwLayoutToolbar];
 }
 - (void)setContentViewController:(NSViewController *)vc {
     [vc retain]; [_contentViewController release]; _contentViewController = vc;
@@ -254,6 +260,68 @@ static const struct { const char *sel; NSString *const *name; } g_window_notes[]
 }
 - (BOOL)setFrameUsingName:(NSString *)n { return NO; }
 - (void)saveFrameUsingName:(NSString *)n { }
+/* BrowserWindow: the frame view around the content. There is no NSThemeFrame here; the content view is the root. */
+- (NSView *)_borderView { return _contentView; }
+- (void)setCanHostLayersInWindowServer:(BOOL)f { }
+/* private AppKit hook: the window a toolbar is attached to */
+- (NSWindow *)_windowForToolbar { return self; }
+/* NSToolbar: attached to the window; the toolbar strip is a subview at the top of the content. */
+- (void)setToolbar:(id)tb {
+    id old = objc_getAssociatedObject(self, "mw_toolbar");
+    if (tb == old) return;
+    objc_setAssociatedObject(self, "mw_toolbar", tb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([tb respondsToSelector:@selector(_mwAttachToWindow:)]) [tb performSelector:@selector(_mwAttachToWindow:) withObject:self];
+    [self _mwLayoutToolbar];
+    [self _mwSetNeedsRender];
+}
+- (id)_mwToolbar { return objc_getAssociatedObject(self, "mw_toolbar"); }
+- (id)toolbar { return [self _mwToolbar]; }
+- (void)setToolbarStyle:(NSWindowToolbarStyle)s { objc_setAssociatedObject(self, "mw_toolbar_style", @(s), OBJC_ASSOCIATION_RETAIN_NONATOMIC); [self _mwSetNeedsRender]; }
+- (NSWindowToolbarStyle)toolbarStyle { return (NSWindowToolbarStyle)[objc_getAssociatedObject(self, "mw_toolbar_style") integerValue]; }
+- (NSView *)_toolbarView { id tb = [self _mwToolbar]; return [tb respondsToSelector:@selector(_mwBarView)] ? [tb _mwBarView] : nil; }
+- (void)_mwLayoutToolbar {
+    id tb = [self _mwToolbar];
+    NSView *bar = [self _toolbarView];
+    if (!tb || !bar) return;
+    NSView *root = [self _mwRootView];
+    if (bar.superview != root) { [bar removeFromSuperview]; [root addSubview:bar]; }
+    CGFloat h = 52;
+    if ([tb respondsToSelector:@selector(_mwHeight)]) h = ((CGFloat (*)(id, SEL))objc_msgSend)(tb, @selector(_mwHeight));
+    [bar setFrame:NSMakeRect(0, root.bounds.size.height - h, root.bounds.size.width, h)];
+    if ([tb respondsToSelector:@selector(_mwWindowResized)]) ((void (*)(id, SEL))objc_msgSend)(tb, @selector(_mwWindowResized));
+}
+/* titlebar accessory view controllers: Safari puts its tab bar in one. Kept in the window;
+ * its view is added to the content at the top, below the toolbar, so it is drawn. */
+- (NSMutableArray *)_mwTitlebarAccessories { NSMutableArray *a = objc_getAssociatedObject(self, "mw_titlebar_acc"); if (!a) { a = [NSMutableArray array]; objc_setAssociatedObject(self, "mw_titlebar_acc", a, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } return a; }
+- (void)addTitlebarAccessoryViewController:(NSViewController *)vc { [self insertTitlebarAccessoryViewController:vc atIndex:(NSInteger)[self _mwTitlebarAccessories].count]; }
+- (void)insertTitlebarAccessoryViewController:(NSViewController *)vc atIndex:(NSInteger)i {
+    if (!vc) return;
+    NSMutableArray *a = [self _mwTitlebarAccessories];
+    if ([a containsObject:vc]) return;
+    if (i < 0 || i > (NSInteger)a.count) i = (NSInteger)a.count;
+    [a insertObject:vc atIndex:(NSUInteger)i];
+    NSView *root = [self _mwRootView], *v = vc.view;
+    if (root && v) {
+        [v retain]; [v removeFromSuperview];
+        [root addSubview:v];
+        CGFloat top = root.bounds.size.height - ([self _toolbarView] ? 52 : 0);
+        CGFloat h = v.frame.size.height > 0 ? v.frame.size.height : 38;
+        [v setFrame:NSMakeRect(0, top - h, root.bounds.size.width, h)];
+        v.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        [v release];
+    }
+    [self _mwSetNeedsRender];
+}
+- (void)removeTitlebarAccessoryViewControllerAtIndex:(NSInteger)i { NSMutableArray *a = [self _mwTitlebarAccessories]; if (i >= 0 && i < (NSInteger)a.count) { [a removeObjectAtIndex:(NSUInteger)i]; [self _mwSetNeedsRender]; } }
+- (NSArray *)titlebarAccessoryViewControllers { return [[[self _mwTitlebarAccessories] copy] autorelease]; }
+- (void)setTitlebarAccessoryViewControllers:(NSArray *)a { /* replaced through the insert/remove calls */ }
+/* BrowserWindow: window snapshot/state restoration is not supported here (AppKit private, call site ignores the result) */
+- (void)disableSnapshotRestoration { }
+- (void)enableSnapshotRestoration { }
+/* BrowserWindow: titlebar separator style (AppKit private; Safari passes NSTitlebarSeparatorStyleLine).
+ * The host window draws no titlebar decoration, so just remember the value. */
+- (NSInteger)contentTitlebarSeparatorStyle { return [objc_getAssociatedObject(self, "mw_titlebar_sep") integerValue]; }
+- (void)setContentTitlebarSeparatorStyle:(NSInteger)s { objc_setAssociatedObject(self, "mw_titlebar_sep", @(s), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
 - (NSString *)frameAutosaveName { return _frameAutosaveName; }
 - (BOOL)setFrameAutosaveName:(NSString *)n { [_frameAutosaveName release]; _frameAutosaveName = [n copy]; return YES; }
 - (void)center {
@@ -309,6 +377,28 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
 - (NSEvent *)currentEvent { return [NSApp currentEvent]; }
 - (NSPoint)mouseLocationOutsideOfEventStream { return [self convertPointFromScreen:[NSEvent mouseLocation]]; }
 
+/* dump the view tree (SCION_VIEW_DUMP=1) */
+static void dump_view(NSView *v, int depth) {
+    char b[512]; int n = snprintf(b, sizeof b, "%*s%s f=(%.0f,%.0f %.0fx%.0f) b=(%.0f,%.0f %.0fx%.0f) hid=%d alpha=%.2f sub=%lu\n",
+        depth * 2, "", class_getName(object_getClass(v)),
+        (double)v.frame.origin.x, (double)v.frame.origin.y, (double)v.frame.size.width, (double)v.frame.size.height,
+        (double)v.bounds.origin.x, (double)v.bounds.origin.y, (double)v.bounds.size.width, (double)v.bounds.size.height,
+        (int)v.isHidden, (double)v.alphaValue, (unsigned long)v.subviews.count);
+    write(2, b, (size_t)n);
+    if ([v isKindOfClass:[NSTextField class]]) {
+        NSTextField *tf = (NSTextField *)v;
+        NSCell *cl = tf.cell;
+        NSString *cph = [cl isKindOfClass:[NSTextFieldCell class]] ? [(NSTextFieldCell *)cl placeholderString] : nil;
+        n = snprintf(b, sizeof b, "%*s  text=\"%s\" ph=\"%s\" aph=%lu ed=%d cell=%s cph=\"%s\"\n", depth * 2, "", [tf.stringValue UTF8String] ?: "", [tf.placeholderString UTF8String] ?: "", (unsigned long)[tf.placeholderAttributedString length], (int)tf.isEditable, cl ? class_getName(object_getClass(cl)) : "nil", [cph UTF8String] ?: "");
+        write(2, b, (size_t)n);
+    } else if ([v isKindOfClass:[NSButton class]]) {
+        NSButton *bt = (NSButton *)v;
+        n = snprintf(b, sizeof b, "%*s  title=\"%s\" img=%d\n", depth * 2, "", [bt.title UTF8String] ?: "", bt.image ? 1 : 0);
+        write(2, b, (size_t)n);
+    }
+    if (depth < 40) for (NSView *s in v.subviews) dump_view(s, depth + 1);
+}
+- (void)_mwDumpTree { if (!getenv("SCION_VIEW_DUMP") && !getenv("SCION_VIEW_DUMP_CLICK")) return; char b[128]; int n = snprintf(b, sizeof b, "[scion] view tree for %p:\\n", self); write(2, b, (size_t)n); dump_view([self _mwRootView], 1); }
 - (void)_mwShow:(int)how {
     if (_closed) return;
     BOOL was = _isVisible;
@@ -326,6 +416,7 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
         NSView *initial = self.initialFirstResponder;
         if (!was && [self firstResponder] == self && initial.window == self)
             [self makeFirstResponder:initial];
+        [self _mwDumpTree];
     }
 }
 - (void)makeKeyAndOrderFront:(id)s { [self _mwShow:2]; }
@@ -336,6 +427,13 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
 - (void)orderWindow:(NSWindowOrderingMode)m relativeTo:(NSInteger)w { [self _mwShow:m == NSWindowOut ? 0 : 1]; }
 - (void)setIsVisible:(BOOL)f { [self _mwShow:f ? 1 : 0]; }
 - (void)makeKeyWindow { [self _mwShow:2]; }
+/* private AppKit hook that finishes setting up a nib-loaded window; Safari's BrowserWindow
+   overrides it and calls super. Our windows are fully set up in -init, so there is nothing left. */
+- (void)_commonAwake { }
+/* WebKit picks its layer hosting mode from this: YES keeps the layer tree in-process, the only mode here */
+- (BOOL)_hostsLayersInWindowServer { return YES; }
+/* the end of the responder chain's undo manager: WebKit asks the web view for it when it moves windows */
+- (NSUndoManager *)undoManager { if (!_undo) _undo = [[NSUndoManager alloc] init]; return _undo; }
 - (void)makeMainWindow { }
 - (void)becomeKeyWindow { [self _mwPost:NSWindowDidBecomeKeyNotification]; }
 - (void)resignKeyWindow { [self _mwPost:NSWindowDidResignKeyNotification]; }
@@ -408,6 +506,7 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
         if (e.type == NSEventTypeLeftMouseDown) [v mouseDown:e];
         else if (e.type == NSEventTypeRightMouseDown) [v rightMouseDown:e];
         else [v otherMouseDown:e];
+        if (getenv("SCION_VIEW_DUMP_CLICK")) [self _mwDumpTree];
         break;
     }
     case NSEventTypeLeftMouseUp: case NSEventTypeRightMouseUp: case NSEventTypeOtherMouseUp: {
@@ -416,6 +515,7 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
         if (e.type == NSEventTypeLeftMouseUp) [v mouseUp:e];
         else if (e.type == NSEventTypeRightMouseUp) [v rightMouseUp:e];
         else [v otherMouseUp:e];
+        if (getenv("SCION_VIEW_DUMP_CLICK")) [self _mwDumpTree];
         break;
     }
     case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: {
@@ -452,7 +552,17 @@ static void set_size_limit(NSWindow *w, uint32_t wid, int what, NSSize s, CGFloa
     }
 }
 - (void)_mwHandleMouse:(NSEvent *)e { [self sendEvent:e]; }
-- (void)_mwSetNeedsRender { _needsRender = YES; g_needs_update = YES; }
+- (void)_mwSetNeedsRender {
+    _needsRender = YES; g_needs_update = YES;
+    if (getenv("SCION_RENDER_TRACE")) {
+        static int n; static void *last[32]; static unsigned cnt[32]; static int nl;
+        void *lr = __builtin_return_address(0); int i;
+        for (i = 0; i < nl; i++) if (last[i] == lr) break;
+        if (i == nl && nl < 32) { last[nl] = lr; cnt[nl] = 0; nl++; }
+        if (i < nl && (++cnt[i] <= 3 || (cnt[i] % 100) == 0))
+            fprintf(stderr, "[renderreq] %s from %p (n=%u)\n", class_getName(object_getClass(self)), lr, cnt[i]);
+    }
+}
 - (void)_mwRenderNow {
     if (!_isVisible || _closed) return;
     _needsRender = NO;
@@ -584,6 +694,7 @@ void mw_tracking_update(NSWindow *w, NSEvent *e, BOOL exited) {
 @end
 @implementation NSView
 + (void)initialize { }
+- (void)prepareForReuse { }
 - (instancetype)init { return [self initWithFrame:NSZeroRect]; }
 - (instancetype)initWithFrame:(NSRect)r {
     if ((self = [super init])) {
@@ -848,6 +959,13 @@ static void spread(CGFloat delta, CGFloat *a, BOOL fa, CGFloat *b, BOOL fb, CGFl
     for (NSView *v in [[_subs copy] autorelease]) [v layoutSubtreeIfNeeded];
     depth--;
 }
+/* AppKit private layout hook (layout engine encapsulation): NO keeps the caller laying out normally */
+- (BOOL)_tryToEncapsulateSubtreeLayout { return NO; }
+/* the focus ring mask changed: there is no focus ring drawing here, so just redisplay (AppKit does the same) */
+- (void)noteFocusRingMaskChanged { self.needsDisplay = YES; }
+/* AppKit SPI: the semantic context of a view (accessibility/text input hints). None is tracked here. */
+- (id)_semanticContext { return nil; }
+- (void)_setSemanticContext:(id)context { }
 - (void)updateConstraints { }
 - (void)updateConstraintsForSubtreeIfNeeded { }
 - (void)setNeedsUpdateConstraints:(BOOL)f { }
@@ -904,6 +1022,16 @@ static NSRect rect_of(NSPoint a, NSPoint b) { return NSMakeRect(fmin(a.x, b.x), 
     return rect_of([self convertPoint:r.origin toView:v], [self convertPoint:NSMakePoint(NSMaxX(r), NSMaxY(r)) toView:v]);
 }
 - (CGFloat)_mwScale { return _win ? _win.backingScaleFactor : mw_scale0(); }
+- (CGFloat)backingScaleFactor { return [self _mwScale]; }
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
+- (NSRect)alignmentRectForFrame:(NSRect)f { return f; }
+- (NSRect)frameForAlignmentRect:(NSRect)a { return a; }
+- (NSRect)centerScanRect:(NSRect)r {
+    CGFloat s = [self _mwScale]; if (s <= 0) return r;
+    CGFloat x0 = floor(r.origin.x * s), y0 = floor(r.origin.y * s);
+    CGFloat x1 = ceil(NSMaxX(r) * s), y1 = ceil(NSMaxY(r) * s);
+    return NSMakeRect(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+}
 - (NSRect)convertRectToBacking:(NSRect)r { CGFloat s = [self _mwScale]; return NSMakeRect(r.origin.x * s, r.origin.y * s, r.size.width * s, r.size.height * s); }
 - (NSRect)convertRectFromBacking:(NSRect)r { CGFloat s = [self _mwScale]; return NSMakeRect(r.origin.x / s, r.origin.y / s, r.size.width / s, r.size.height / s); }
 - (NSSize)convertSizeToBacking:(NSSize)z { CGFloat s = [self _mwScale]; return NSMakeSize(z.width * s, z.height * s); }
@@ -952,4 +1080,37 @@ static NSRect rect_of(NSPoint a, NSPoint b) { return NSMakeRect(fmin(a.x, b.x), 
 - (void)cacheDisplayInRect:(NSRect)r toBitmapImageRep:(NSBitmapImageRep *)b { [self layoutSubtreeIfNeeded]; mw_cache_display(self, r, b); }
 - (void)registerForDraggedTypes:(NSArray *)t { }
 - (void)unregisterDraggedTypes { }
+/* private AppKit view knobs Safari sets: no host compositor support, stored only */
+- (CGFloat)_cornerRadius { return [objc_getAssociatedObject(self, @selector(_cornerRadius)) doubleValue]; }
+- (void)_setCornerRadius:(CGFloat)r { objc_setAssociatedObject(self, @selector(_cornerRadius), @(r), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+/* any other private one-argument view setter (hit testing flags, layer knobs...): accepted and ignored */
+static void mw_view_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_view_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+
+/* AppKit's private titlebar separator view (Safari puts one at the top of its tab bar) */
+@interface NSTitlebarSeparatorView : NSView { NSInteger _mwType; } @end
+@implementation NSTitlebarSeparatorView
+- (void)setType:(NSInteger)t { _mwType = t; }
+- (NSInteger)type { return _mwType; }
+@end
+
+/* AppKit's titlebar accessory controller (Safari puts its tab bar in one) */
+@interface NSTitlebarAccessoryViewController : NSViewController {
+    NSLayoutAttribute _layoutAttribute; CGFloat _fullScreenMinHeight; BOOL _hidden;
+}
+@property NSLayoutAttribute layoutAttribute;
+@property CGFloat fullScreenMinHeight;
+@property(getter=isHidden) BOOL hidden;
+@end
+@implementation NSTitlebarAccessoryViewController
+@synthesize layoutAttribute = _layoutAttribute, fullScreenMinHeight = _fullScreenMinHeight, hidden = _hidden;
+- (void)setAllowsAutomaticSeparator:(BOOL)f { }
+- (void)setAutomaticallyAdjustsSize:(BOOL)f { }
 @end

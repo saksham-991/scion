@@ -243,6 +243,16 @@ void *CFRunLoopObserverCreateWithHandler(void *alloc, unsigned long activities, 
     return o;
 }
 void CFRunLoopAddObserver(CFRunLoopRef rl, void *obs, CFTypeRef mode) { [(NSRunLoop *)rl _addObserver:obs]; }
+/* the callout form creates the same kind of object as the block form: it must be a real CF/ObjC object
+ * (it is retained by the run loop and by callers' RetainPtrs, and the run loop reads its fields) */
+void *CFRunLoopObserverCreate(void *alloc, unsigned long activities, int repeats, long order,
+                             void (*callout)(void *, unsigned long, void *), const uintptr_t *ctx) {
+    _MWRunLoopObserver *o = [[_MWRunLoopObserver alloc] init];
+    o->_act = activities; o->_repeats = repeats; o->_valid = YES;
+    void *info = ctx ? (void *)ctx[1] : 0;
+    if (callout) o->_block = (void (^)(id, unsigned long))[^void(id obs, unsigned long act) { callout(obs, act, info); } copy];
+    return o;
+}
 void CFRunLoopRemoveObserver(CFRunLoopRef rl, void *obs, CFTypeRef mode) { [(NSRunLoop *)rl _removeObserver:obs]; }
 void CFRunLoopObserverInvalidate(void *obs) { ((_MWRunLoopObserver *)obs)->_valid = NO; }
 

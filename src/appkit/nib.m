@@ -226,6 +226,8 @@ static NSColor *named_color(NSString *name) { /* catalog colors: the NSColor cla
 @implementation NSButtonCell
 - (void)dealloc { [_alternateTitle release]; [_alternateImage release]; [_backgroundColor release]; [_attributedTitle release]; [_attributedAlternateTitle release]; [_sound release]; [super dealloc]; }
 - (void)setButtonType:(NSButtonType)t { }
+- (void)setArrowPosition:(NSInteger)p { objc_setAssociatedObject(self, @"mw_arrow_pos", [NSNumber numberWithInteger:p], OBJC_ASSOCIATION_RETAIN); }
+- (NSInteger)arrowPosition { return [objc_getAssociatedObject(self, @"mw_arrow_pos") integerValue]; }
 - (void)drawBezelWithFrame:(NSRect)f inView:(NSView *)v {
     if (self.isTransparent || !self.isBordered) return;
     mw_fill_round(NSInsetRect(f, 1, 1), 5, self.isHighlighted ? [NSColor colorWithWhite:0.5 alpha:0.45] : [NSColor colorWithWhite:0.5 alpha:0.25]);
@@ -243,7 +245,27 @@ static NSColor *named_color(NSString *name) { /* catalog colors: the NSColor cla
 - (void)mouseEntered:(NSEvent *)e {} - (void)mouseExited:(NSEvent *)e {}
 @end
 @implementation NSTextFieldCell
-- (void)dealloc { [_textColor release]; [_backgroundColor release]; [_placeholderString release]; [_placeholderAttributedString release]; [_allowedInputSourceLocales release]; [super dealloc]; }
+- (void)setPlaceholderString:(NSString *)s { objc_setAssociatedObject(self, @"mw_cell_ph", s, OBJC_ASSOCIATION_COPY_NONATOMIC); }
+- (NSString *)placeholderString { return objc_getAssociatedObject(self, @"mw_cell_ph"); }
+- (void)setPlaceholderAttributedString:(NSAttributedString *)s { objc_setAssociatedObject(self, @"mw_cell_aph", s, OBJC_ASSOCIATION_COPY_NONATOMIC); }
+- (NSAttributedString *)placeholderAttributedString { return objc_getAssociatedObject(self, @"mw_cell_aph"); }
+- (void)drawInteriorWithFrame:(NSRect)f inView:(NSView *)v {
+    NSString *s = self.stringValue;
+    if (![s length]) {
+        NSString *ph = self.placeholderString;
+        if (![ph length] && [v isKindOfClass:[NSTextField class]]) ph = [(NSTextField *)v placeholderString];
+        if (![ph length] && [v isKindOfClass:[NSTextField class]]) ph = [[(NSTextField *)v placeholderAttributedString] string];
+        if ([ph length]) {
+            NSFont *font = self.font ?: [NSFont systemFontOfSize:13];
+            NSColor *col = [NSColor colorWithWhite:1 alpha:0.55];
+            NSTextAlignment al = [v isKindOfClass:[NSTextField class]] ? [(NSTextField *)v alignment] : NSTextAlignmentLeft;
+            mw_draw_text_in(ph, NSInsetRect(f, 4, 2), font, col, al, NSLineBreakByTruncatingTail, NO, YES);
+            return;
+        }
+    }
+    [super drawInteriorWithFrame:f inView:v];
+}
+- (void)dealloc { [super dealloc]; }
 - (void)setWantsNotificationForMarkedText:(BOOL)f {}
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (self.drawsBackground && self.backgroundColor) { [self.backgroundColor set]; NSRectFill(f); }
@@ -461,6 +483,7 @@ NSView *mw_nib_init_view(NSView *self, NSCoder *c) {
 @implementation NSLayoutConstraint (MWNib)
 - (instancetype)initWithCoder:(NSCoder *)c {
     id first = [c decodeObjectForKey:@"NSFirstItem"], second = [c decodeObjectForKey:@"NSSecondItem"];
+    if (getenv("SCION_TRACE_LC")) fprintf(stderr, "[lc] first=%p(isa=%p) second=%p(isa=%p)\n", first, first ? *(void **)first : 0, second, second ? *(void **)second : 0);
     NSLayoutAttribute fa = (NSLayoutAttribute)([c containsValueForKey:@"NSFirstAttributeV2"] ? [c decodeIntegerForKey:@"NSFirstAttributeV2"] : [c decodeIntegerForKey:@"NSFirstAttribute"]);
     NSLayoutAttribute sa = (NSLayoutAttribute)([c containsValueForKey:@"NSSecondAttributeV2"] ? [c decodeIntegerForKey:@"NSSecondAttributeV2"] : [c decodeIntegerForKey:@"NSSecondAttribute"]);
     double mult = [c containsValueForKey:@"NSMultiplier"] ? [c decodeDoubleForKey:@"NSMultiplier"] : 1;
@@ -508,6 +531,9 @@ NSView *mw_nib_init_view(NSView *self, NSCoder *c) {
 /* ======================================================================= loading */
 static NSString *mw_nib_path(NSString *name, NSBundle *b) {
     NSString *p = [name isAbsolutePath] ? ([[NSFileManager defaultManager] fileExistsAtPath:name] ? name : nil) : [b pathForResource:name ofType:@"nib"];
+    /* a framework can name a nib that ships in the application bundle (LibraryViewController.nib: Safari.framework asks for it,
+     * but the file is only in Safari.app/Contents/Resources/Base.lproj) */
+    if (!p && !name.isAbsolutePath) { NSBundle *m = [NSBundle mainBundle]; if (m && m != b) p = [m pathForResource:name ofType:@"nib"]; }
     if (p) {
         BOOL dir = NO; [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&dir];
         if (dir) { /* a nib folder: keyedobjects.nib inside (and keyedobjects-101000.nib for newer systems) */

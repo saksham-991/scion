@@ -288,6 +288,8 @@ void mw_app_activate(void) {
 - (BOOL)acceptsFirstResponder { return NO; }
 - (BOOL)becomeFirstResponder { return YES; }
 - (BOOL)resignFirstResponder { return YES; }
+/* state restoration is off (nothing is saved), so invalidating restorable state is a no-op */
+- (void)invalidateRestorableState { }
 #define FORWARD(sel) - (void)sel:(NSEvent *)e { if (_nextResponder) [_nextResponder sel:e]; else [self noResponderFor:@selector(sel:)]; }
 FORWARD(mouseDown) FORWARD(mouseUp) FORWARD(mouseDragged) FORWARD(mouseMoved) FORWARD(rightMouseDown) FORWARD(rightMouseUp)
 FORWARD(rightMouseDragged) FORWARD(otherMouseDown) FORWARD(otherMouseUp) FORWARD(otherMouseDragged) FORWARD(mouseEntered)
@@ -327,6 +329,7 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
     return [_nextResponder tryToPerform:s with:o];
 }
 - (id)validRequestorForSendType:(NSPasteboardType)s returnType:(NSPasteboardType)r { return [_nextResponder validRequestorForSendType:s returnType:r]; }
+- (NSUndoManager *)undoManager { return [_nextResponder undoManager]; }
 - (BOOL)presentError:(NSError *)e { NSLog(@"%@", e); return NO; }
 - (void)flushBufferedKeyEvents { }
 - (NSMenu *)menu { return objc_getAssociatedObject(self, "mw_menu"); }
@@ -348,9 +351,25 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
 - (BOOL)shouldRestoreStateOnNextLaunch { return NO; }
 - (NSArray *)windows { return [[g_windows_list() copy] autorelease]; }
 - (NSArray *)orderedWindows { return [self windows]; }
+- (id)makeWindowsPerform:(SEL)sel inOrder:(BOOL)inOrder {
+    if (!sel) return nil;
+    for (NSWindow *w in [self windows]) {
+        if ([w respondsToSelector:sel]) {
+            NSMethodSignature *sig = [w methodSignatureForSelector:sel];
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setSelector:sel];
+            [inv invokeWithTarget:w];
+        }
+    }
+    return self;
+}
 - (NSWindow *)windowWithWindowNumber:(NSInteger)n { for (NSWindow *w in g_windows_list()) if (w.windowNumber == n) return w; return nil; }
 - (NSWindow *)keyWindow { for (NSWindow *w in g_windows_list()) if (w.isKeyWindow) return w; return nil; }
 - (NSWindow *)_keyWindow { return [self keyWindow]; }
+/* BrowserApplication: AppKit private launch-completion hook (call site ignores the result) */
+- (void)markAppLaunchComplete { }
+/* the WindowServer connection ID of this app; there is no WindowServer here, so the CGS default (0) */
+- (unsigned)contextID { return 0; }
 - (NSWindow *)mainWindow { return [self keyWindow]; }
 - (NSWindow *)_mainWindow { return [self mainWindow]; }
 - (NSWindow *)modalWindow { return objc_getAssociatedObject(self, "mw_modal_window"); }
@@ -359,6 +378,8 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
 - (BOOL)isHidden { return _hidden; }
 - (BOOL)isRunning { return _running; }
 - (NSAppearance *)effectiveAppearance { return _appearance ? _appearance : [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]; }
+/* AppKit SPI: the accent color in effect for the app (the system accent is the control accent here) */
+- (NSColor *)_effectiveAccentColor { return [NSColor controlAccentColor]; }
 - (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection { return NSUserInterfaceLayoutDirectionLeftToRight; }
 - (NSWindowOcclusionState)occlusionState { return NSWindowOcclusionStateVisible; }
 - (NSApplicationPresentationOptions)currentSystemPresentationOptions { return _presentationOptions; }
@@ -389,7 +410,14 @@ FORWARD(magnifyWithEvent) FORWARD(rotateWithEvent) FORWARD(swipeWithEvent) FORWA
     _active = a;
     [nc postNotificationName:a ? NSApplicationDidBecomeActiveNotification : NSApplicationDidResignActiveNotification object:self];
 }
-- (void)activateIgnoringOtherApps:(BOOL)f { [[self keyWindow] makeKeyAndOrderFront:nil]; }
+- (void)activateIgnoringOtherApps:(BOOL)f {
+    [self _mwSetActive:(id)(f ? (id)1 : nil)];
+    NSWindow *kw = [self keyWindow];
+    if (kw) { [kw makeKeyAndOrderFront:nil]; return; }
+    /* Safari's showWindow: is gated behind a synchronous start-page load; on activation
+     * bring up the window that already exists so the native chrome becomes visible. */
+    for (NSWindow *w in [self windows]) { [w makeKeyAndOrderFront:nil]; break; }
+}
 - (void)activate { [self activateIgnoringOtherApps:YES]; }
 - (void)deactivate { }
 - (void)yieldActivationToApplication:(NSRunningApplication *)a { }
@@ -561,12 +589,32 @@ static id g_services_provider;
     BOOL stop = NO;
     for (NSWindow *w in [self windows]) { b(w, &stop); if (stop) break; }
 }
-- (void)addWindowsItem:(NSWindow *)w title:(NSString *)t filename:(BOOL)f { }
+/* the Windows menu: one item per window, titled with the window's title (AppKit behavior) */
+- (void)addWindowsItem:(NSWindow *)w title:(NSString *)t filename:(NSString *)f {
+    NSMenu *menu = self.windowsMenu; if (!menu || !w) return;
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:t ?: @"" action:@selector(makeKeyAndOrderFront:) keyEquivalent:@""];
+    item.target = w; item.representedObject = w;
+    [menu addItem:item]; [item release];
+}
+- (void)changeWindowsItem:(NSWindow *)w title:(NSString *)t filename:(NSString *)f {
+    NSMenu *menu = self.windowsMenu; if (!menu || !w) return;
+    for (NSMenuItem *item in [menu itemArray]) if (item.representedObject == w) {
+        if (t) item.title = t;
+        if (f) w.representedFilename = f;
+        return;
+    }
+}
+- (void)removeWindowsItem:(NSWindow *)w {
+    NSMenu *menu = self.windowsMenu; if (!menu || !w) return;
+    for (NSMenuItem *item in [menu itemArray]) if (item.representedObject == w) { [menu removeItem:item]; return; }
+}
 - (void)toggleTouchBarCustomizationPalette:(id)s { }
 - (void)setAppearance:(NSAppearance *)a { [a retain]; [_appearance release]; _appearance = a; }
 @end
 
 void NSUpdateDynamicServices(void) { }   /* no Services menu to rebuild */
+/* accessibility: nothing in this environment observes the tree, so posting a notification is a no-op */
+void NSAccessibilityPostNotification(id element, NSString *notification) { (void)element; (void)notification; }
 int NSApplicationMain(int argc, const char *argv[]) {
     /* the principal class from Info.plist if any, else NSApplication; then the main nib (menus, the delegate, windows) */
     Class c = nil;
@@ -705,7 +753,14 @@ N(NSWindowDidBecomeVisibleNotification) N(NSWindowDidResignVisibleNotification)
 /* Apple's private __NSWindowDidBecomeVisible notification-name symbol: the C name has one leading
  * underscore, so the Mach-O symbol has two (the name Safari imports). */
 NSString *const _NSWindowDidBecomeVisible = @"NSWindowDidBecomeVisibleNotification";
+N(NSCollectionElementKindSectionHeader) N(NSCollectionElementKindSectionFooter)
+N(NSCollectionElementKindInterItemGapIndicator)
 N(NSViewFrameDidChangeNotification) N(NSViewBoundsDidChangeNotification) N(NSViewGlobalFrameDidChangeNotification)
+N(NSScrollViewWillStartLiveScrollNotification) N(NSScrollViewDidLiveScrollNotification) N(NSScrollViewDidEndLiveScrollNotification)
+N(NSScrollViewWillStartLiveMagnifyNotification) N(NSScrollViewDidEndLiveMagnifyNotification)
+N(NSClipViewBoundsChangedNotification) N(NSClipViewWillScrollNotification) N(NSClipViewDidScrollNotification)
+N(NSScrollerPreferredScrollStyleDidChangeNotification)
+N(NSSplitViewDidResizeSubviewsNotification) N(NSSplitViewWillResizeSubviewsNotification)
 N(NSControlTextDidChangeNotification) N(NSControlTextDidBeginEditingNotification) N(NSControlTextDidEndEditingNotification)
 N(NSMenuDidSendActionNotification) N(NSMenuWillSendActionNotification) N(NSWorkspaceDidActivateApplicationNotification)
 N(NSWorkspaceWillSleepNotification) N(NSWorkspaceDidWakeNotification) N(NSWorkspaceScreensDidSleepNotification) N(NSWorkspaceScreensDidWakeNotification)
@@ -716,10 +771,40 @@ N(NSFontTextStyleSubheadline) N(NSFontTextStyleBody) N(NSFontTextStyleCallout) N
 N(NSModalPanelRunLoopMode) N(NSEventTrackingRunLoopMode)
 N(NSDeviceResolution) N(NSDeviceSize) N(NSDeviceIsScreen) N(NSDeviceColorSpaceName)
 N(NSAppearanceNameAqua) N(NSAppearanceNameDarkAqua) N(NSAppearanceNameVibrantLight) N(NSAppearanceNameVibrantDark)
+N(NSAppearanceNameAccessibilityHighContrastAqua) N(NSAppearanceNameAccessibilityHighContrastDarkAqua)
+N(NSAppearanceNameAccessibilityHighContrastVibrantLight) N(NSAppearanceNameAccessibilityHighContrastVibrantDark)
 N(NSImageNameApplicationIcon) N(NSImageNameCaution) N(NSImageNameInfo) N(NSCalibratedRGBColorSpace) N(NSDeviceRGBColorSpace)
+/* AppKit data globals Safari imports from AppKit (found by the double-deref bind scan, 2026-12-24) */
+N(NSAboutPanelOptionApplicationIcon) N(NSAboutPanelOptionApplicationName) N(NSAboutPanelOptionApplicationVersion) N(NSAboutPanelOptionCredits)
+N(NSAccessibilityChildrenAttribute) N(NSAccessibilityDescriptionAttribute) N(NSAccessibilityGroupRole) N(NSAccessibilityParentAttribute)
+N(NSAccessibilityPositionAttribute) N(NSAccessibilityRoleAttribute) N(NSAccessibilityShowMenuAction) N(NSAccessibilitySizeAttribute)
+N(NSAccessibilityTopLevelUIElementAttribute) N(NSAccessibilityWindowAttribute)
+N(NSApplicationDidFinishRestoringWindowsNotification)
+N(NSDragPboard) N(NSFilenamesPboardType) N(NSFindPboard)
+N(NSFlowLayoutCommonRowHorizontalAlignmentKey) N(NSFlowLayoutLastRowHorizontalAlignmentKey) N(NSFlowLayoutRowVerticalAlignmentKey)
+N(NSImageNameBookmarksTemplate) N(NSImageNameDropDownIndicatorTemplate) N(NSLanguageAttributeName)
+N(NSOcclusionDetectionViewDidBecomeOccludedNotification) N(NSOcclusionDetectionViewDidBecomeUnoccludedNotification)
+N(NSOutlineViewDisclosureButtonKey) N(NSOutlineViewShowHideButtonKey) N(NSPOSIXLocaleIdentifier)
+N(NSPrintPanelAccessorySummaryItemDescriptionKey) N(NSPrintPanelAccessorySummaryItemNameKey) N(NSPrintScalingFactor)
+N(NSSharingServiceNameAddToSafariReadingList) N(NSSharingServiceNameCloudSharing) N(NSSharingServiceNameComposeEmail) N(NSSharingServiceParametersDefaultSubjectKey)
+N(NSTextListMarkerDisc) N(NSTouchBarItemIdentifierCharacterPicker) N(NSTouchBarItemIdentifierFlexibleSpace)
+N(NSWindowDidEndSheetNotification) N(NSWindowDidOrderOffScreenNotification) N(NSWindowDidOrderOnScreenNotification) N(NSWorkspaceDidLaunchApplicationNotification)
+/* private AppKit tab-bar color names; values are keys for +[NSColor _tabBarColorNamed:] below */
+N(_NSTabBarDraggedTransparentTabFillColor) N(_NSTabBarInactiveTabHoverColor) N(_NSTabBarInactiveTabMouseDownEndColor)
+N(_NSTabBarOpaqueBorderColor) N(_NSTabBarSemitransparentBottomBorderColor) N(_NSTabBarSemitransparentDividerColor)
+N(_NSTabBarTabFillColorActiveWindow) N(_NSTabBarTabPickerThumbnailBackgroundColor)
 #undef N
 NSString *const NSPasteboardTypeString = @"public.utf8-plain-text", *const NSPasteboardTypeURL = @"public.url",
-    *const NSPasteboardTypeFileURL = @"public.file-url", *const NSPasteboardTypePNG = @"public.png", *const NSStringPboardType = @"NSStringPboardType";
+    *const NSPasteboardTypeFileURL = @"public.file-url", *const NSPasteboardTypePNG = @"public.png", *const NSPasteboardTypeRTF = @"public.rtf", *const NSStringPboardType = @"NSStringPboardType";
+/* scalar / struct / ivar-offset globals Safari binds from AppKit */
+const double NSAppKitVersionNumber = 2575.0; /* macOS 15 */
+const double NSViewNoIntrinsicMetric = -1.0;
+const double NSDirectionalEdgeInsetsZero[4] = {0, 0, 0, 0};
+const long mw_iv_pref_cur __asm__("_OBJC_IVAR_$_NSPreferences._currentModule") = 0;
+const long mw_iv_pref_mods __asm__("_OBJC_IVAR_$_NSPreferences._preferenceModules") = 0;
+const long mw_iv_pref_titles __asm__("_OBJC_IVAR_$_NSPreferences._preferenceTitles") = 0;
+const long mw_iv_pref_panel __asm__("_OBJC_IVAR_$_NSPreferences._preferencesPanel") = 0;
+const long mw_iv_pref_view __asm__("_OBJC_IVAR_$_NSPreferencesModule._preferencesView") = 0;
 const NSFontWeight NSFontWeightUltraLight = -0.8, NSFontWeightThin = -0.6, NSFontWeightLight = -0.4, NSFontWeightRegular = 0,
     NSFontWeightMedium = 0.23, NSFontWeightSemibold = 0.3, NSFontWeightBold = 0.4, NSFontWeightHeavy = 0.56, NSFontWeightBlack = 0.62;
 const CGFloat NSGridViewSizeForContent = 1.1754943508222875e-38; /* FLT_MIN, like AppKit */

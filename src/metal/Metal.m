@@ -1080,10 +1080,66 @@ NSString *const MTLDeviceWasRemovedNotification = @"MTLDeviceWasRemovedNotificat
 - (void)layoutIfNeeded { }
 - (void)displayIfNeeded { }
 - (void)removeAllAnimations { }
+/* animations never run here: the animation objects are dropped */
+- (void)addAnimation:(id)a forKey:(NSString *)k { }
+- (id)animationForKey:(NSString *)k { return nil; }
+- (void)removeAnimationForKey:(NSString *)k { }
+/* private CALayer knobs Safari sets on its layers (window-server flags, debug group names...): accepted and ignored */
+static void mw_layer_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_layer_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+/* QuartzCore's backdrop layer (the blur behind the tab bar): a plain layer here; it composites nothing */
+@interface CABackdropLayer : CALayer @end
+@implementation CABackdropLayer
+/* backdrop knobs (group name, scale, statistics...): nothing to render, so getters read back zero */
+static id mw_backdrop_getter(id self, SEL _cmd) { return nil; }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    if (!strchr(sel_getName(sel), ':')) { class_addMethod(self, sel, (IMP)mw_backdrop_getter, "@@:"); return YES; }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+/* Core Animation's animation objects: property bags only, nothing animates here */
+@interface CAAnimation : NSObject { CFTimeInterval _duration; id _delegate; BOOL _removedOnCompletion; NSString *_timingFunction; }
+@property CFTimeInterval duration;
+@property(retain) id delegate;
+@property BOOL removedOnCompletion;
+@property(retain) NSString *timingFunction;
++ (instancetype)animation;
+@end
+@implementation CAAnimation
++ (instancetype)animation { return [[[self alloc] init] autorelease]; }
+- (void)dealloc { [_delegate release]; [_timingFunction release]; [super dealloc]; }
+- (CFTimeInterval)duration { return _duration; }
+- (void)setDuration:(CFTimeInterval)d { _duration = d; }
+- (id)delegate { return _delegate; }
+- (void)setDelegate:(id)d { [d retain]; [_delegate release]; _delegate = d; }
+- (BOOL)removedOnCompletion { return _removedOnCompletion; }
+- (void)setRemovedOnCompletion:(BOOL)b { _removedOnCompletion = b; }
+- (NSString *)timingFunction { return _timingFunction; }
+- (void)setTimingFunction:(NSString *)f { [_timingFunction release]; _timingFunction = [f copy]; }
+@end
+@interface CASpringAnimation : CAAnimation { CGFloat _mass, _stiffness, _damping, _initialVelocity; }
+@property CGFloat mass, stiffness, damping, initialVelocity;
+@property(readonly) CFTimeInterval settlingDuration;
+@end
+@implementation CASpringAnimation
+- (CGFloat)mass { return _mass; } - (void)setMass:(CGFloat)v { _mass = v; }
+- (CGFloat)stiffness { return _stiffness; } - (void)setStiffness:(CGFloat)v { _stiffness = v; }
+- (CGFloat)damping { return _damping; } - (void)setDamping:(CGFloat)v { _damping = v; }
+- (CGFloat)initialVelocity { return _initialVelocity; } - (void)setInitialVelocity:(CGFloat)v { _initialVelocity = v; }
+- (CFTimeInterval)settlingDuration { return 0.5; }
 @end
 @implementation CATransaction
 + (void)begin { } + (void)commit { } + (void)flush { }
 + (void)setDisableActions:(BOOL)b { } + (void)setAnimationDuration:(CFTimeInterval)d { }
+/* there are no real transactions: nil is WebKit's documented fallback (it schedules on the run loop) */
++ (id)currentState { return nil; }
 @end
 NSString *const kCAGravityResize = @"resize", *const kCAGravityResizeAspect = @"resizeAspect", *const kCAGravityResizeAspectFill = @"resizeAspectFill", *const kCAGravityCenter = @"center";
 uint64_t mach_absolute_time(void);

@@ -239,6 +239,13 @@ id mw_document_controller_if_any(void) { return g_shared_dc; }
     return _displayName;
 }
 - (void)setDisplayName:(NSString *)n { [_displayName release]; _displayName = [n copy]; [self _mwSyncTitles]; }
+/* the draft name must not go through displayName: Safari's BrowserDocument untitledName tail-calls
+   this from inside its own displayName (via _emptyPageName), so displayName here would recurse forever */
+- (NSString *)defaultDraftName {
+    if (_displayName) return _displayName;
+    if (_fileURL) return [[NSFileManager defaultManager] displayNameAtPath:[_fileURL path]] ?: [_fileURL lastPathComponent];
+    return @"Untitled";
+}
 - (void)_mwSyncTitles { for (NSWindowController *wc in _wcs) [wc synchronizeWindowTitleWithDocumentName]; }
 - (NSString *)lastComponentOfFileName { return [self displayName]; }
 - (BOOL)isDraft { return NO; } - (void)setDraft:(BOOL)d {}

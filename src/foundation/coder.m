@@ -268,7 +268,10 @@ static mwval *find(mwobj *o, NSString *k) {
 - (id)_object:(NSUInteger)ref {
     if (ref >= _n) return nil;
     mwobj *o = &_o[ref];
-    if (o->state == 2) return o->literal ? o->literal : o->inst;
+    if (o->state == 2) {
+        if (getenv("SCION_TRACE_DECODE")) NSLog(@"[dec-lit] ref=%lu -> %p", (unsigned long)ref, o->literal ? o->literal : o->inst);
+        return o->literal ? o->literal : o->inst;
+    }
     if (o->state == 1) return o->inst; /* a cycle: the object being decoded */
     o->state = 1;
     if (_depth == _cap) _stack = realloc(_stack, (_cap *= 2) * sizeof *_stack);
@@ -336,6 +339,7 @@ static mwval *find(mwobj *o, NSString *k) {
     o->state = 2;
     if (result && !o->inst) { o->inst = result; [_decoded addObject:result]; }
     else o->inst = result;
+    if (getenv("SCION_TRACE_DECODE")) NSLog(@"[dec] ref=%lu cls=%@ -> %p", (unsigned long)ref, cn, result);
     return result;
 }
 - (id)decodeTopLevelObjectForKey:(NSString *)k error:(NSError **)e {

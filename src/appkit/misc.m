@@ -5,6 +5,7 @@
 #import "internal.h"
 #include <string.h>
 #include <unistd.h>
+char *getenv(const char *);
 @interface NSView (MWNibDecode) - (void)_mwDecodeNib:(NSCoder *)c; @end
 extern void (*mw_defaults_change_hook)(NSString *key, BOOL did);
 
@@ -375,6 +376,11 @@ static void defaults_changed(NSString *k, BOOL did) {   /* observers of values.<
     CGFloat e = b == NSNoBorder ? 0 : 2; return NSMakeSize(s.width - e - (v ? 15 : 0), s.height - e - (h ? 15 : 0));
 }
 - (void)setUsesPredominantAxisScrolling:(BOOL)f {} - (BOOL)usesPredominantAxisScrolling { return YES; }
+/* rubber-band scrolling: no host support, but Safari sets and reads the style */
+- (NSInteger)horizontalScrollElasticity { return [objc_getAssociatedObject(self, @selector(horizontalScrollElasticity)) integerValue]; }
+- (void)setHorizontalScrollElasticity:(NSInteger)e { objc_setAssociatedObject(self, @selector(horizontalScrollElasticity), @(e), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+- (NSInteger)verticalScrollElasticity { return [objc_getAssociatedObject(self, @selector(verticalScrollElasticity)) integerValue]; }
+- (void)setVerticalScrollElasticity:(NSInteger)e { objc_setAssociatedObject(self, @selector(verticalScrollElasticity), @(e), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
 @end
 @implementation NSWorkspace (MWMore)
 - (NSImage *)iconForFileType:(NSString *)t { return [NSImage imageNamed:@"NSMultipleDocuments"]; }
@@ -477,6 +483,28 @@ NSString *const NSMultipleValuesPlaceholderBindingOption = @"NSMultipleValuesPla
 /* accessibility: no screen reader bridge (ponytail: UI Automation) */
 NSString *const NSAccessibilityAnnouncementKey = @"AXAnnouncementKey", *const NSAccessibilityPriorityKey = @"AXPriorityKey",
     *const NSAccessibilityAnnouncementRequestedNotification = @"AXAnnouncementRequested", *const NSAccessibilityButtonRole = @"AXButton";
+/* the rest of the NSAccessibility constants Safari & WebKit import: a missing data import binds to the
+ * loud exit stub, and the usual "address of variable, then load its value" turns the stub's code bytes
+ * into a bogus object pointer (see compat.m). Values are Apple's AX names. */
+NSString *const NSAccessibilityCellRole = @"AXCell", *const NSAccessibilityCheckBoxRole = @"AXCheckBox",
+    *const NSAccessibilityDialogSubrole = @"AXDialog", *const NSAccessibilityIdentifierAttribute = @"AXIdentifier",
+    *const NSAccessibilityImageRole = @"AXImage", *const NSAccessibilityIndexAttribute = @"AXIndex",
+    *const NSAccessibilityLayoutChangedNotification = @"AXLayoutChanged", *const NSAccessibilityMenuButtonRole = @"AXMenuButton",
+    *const NSAccessibilityPopUpButtonRole = @"AXPopUpButton", *const NSAccessibilityProgressIndicatorRole = @"AXProgressIndicator",
+    *const NSAccessibilityRadioButtonRole = @"AXRadioButton", *const NSAccessibilityStaticTextRole = @"AXStaticText",
+    *const NSAccessibilityTabButtonSubrole = @"AXTabButton", *const NSAccessibilityTabGroupRole = @"AXTabGroup",
+    *const NSAccessibilityTextFieldRole = @"AXTextField", *const NSAccessibilityTitleChangedNotification = @"AXTitleChanged",
+    *const NSAccessibilityUIElementDestroyedNotification = @"AXUIElementDestroyed", *const NSAccessibilityUIElementsKey = @"AXUIElementsKey",
+    *const NSAccessibilityUnknownRole = @"AXUnknown", *const NSAccessibilityUnknownSubrole = @"AXUnknown",
+    *const NSAccessibilityValueChangedNotification = @"AXValueChanged", *const NSAccessibilityCreatedNotification = @"AXCreated";
+NSString *NSAccessibilityRoleDescription(NSString *role, NSString *subrole) { return subrole ?: role ?: @""; }
+NSString *NSAccessibilityActionDescription(NSString *action) { return action ?: @""; }
+/* nothing here is exposed to an assistive client, so every element is its own unignored self */
+id NSAccessibilityUnignoredAncestor(id element) { return element; }
+id NSAccessibilityUnignoredDescendant(id element) { return element; }
+NSArray *NSAccessibilityUnignoredChildren(NSArray *children) { return children ?: @[]; }
+NSArray *NSAccessibilityUnignoredChildrenForOnlyChild(id child) { return child ? @[child] : @[]; }
+void NSAccessibilityUnregisterUniqueIdForUIElement(id element) { }
 void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *n, NSDictionary *info) {}
 /* The NSAccessibility informal protocol lives on NSObject in AppKit; without it any
  * AX query of an app/window object dies with an unrecognized selector. Defaults: nothing. */
@@ -493,6 +521,87 @@ void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *n, NSDict
 - (BOOL)accessibilityIsIgnored { return YES; }
 - (id)accessibilityFocusedUIElement { return nil; }
 - (id)accessibilityHitTest:(NSPoint)point { return nil; }
+@end
+/* Modern NSAccessibility properties (the protocol AppKit adds to NSObject): Safari sets many of
+ * these while building its UI. There is no screen reader here, so they are only stored. */
+@implementation NSObject (MWAccessibilityProperties)
+static void mw_ax_log(const char *key, id v) {
+    if (!getenv("SCION_TRACE_AX")) return;
+    char b[400]; int n = snprintf(b, sizeof b, "[ax] set %s value=%p lr=%p\n", key, (void *)v, __builtin_return_address(0));
+    write(2, b, (size_t)n);
+    uintptr_t lr = (uintptr_t)__builtin_return_address(0), from = (lr & ~3) - 16;
+    n = snprintf(b, sizeof b, "[ax] code @%lx:", (unsigned long)from);
+    for (uintptr_t a = from; a < from + 32 && n < (int)sizeof b - 12; a += 4) {
+        uint32_t w; memcpy(&w, (void *)a, 4);
+        n += snprintf(b + n, sizeof b - n, " %08x", w);
+    }
+    n += snprintf(b + n, sizeof b - n, "\n");
+    write(2, b, (size_t)n);
+    if ((uintptr_t)v >> 63) {   /* not a pointer: print the fp chain that produced it */
+        uintptr_t fp; __asm__("mov %0, x29" : "=r"(fp));
+        n = snprintf(b, sizeof b, "[ax] chain:");
+        for (int i = 0; i < 12 && fp >= 0x10000000000ULL && fp < 0x1000000000000ULL && n < (int)sizeof b - 20; i++) {
+            uintptr_t next = *(uintptr_t *)fp, ret = *(uintptr_t *)(fp + 8);
+            n += snprintf(b + n, sizeof b - n, " %lx", (unsigned long)ret);
+            if (next <= fp) break;
+            fp = next;
+        }
+        n += snprintf(b + n, sizeof b - n, "\n");
+        write(2, b, (size_t)n);
+    }
+}
+#define AX_KEY(name) sel_registerName("accessibility" #name)
+#define AX_OBJ(name) \
+    - (id)accessibility##name { return objc_getAssociatedObject(self, AX_KEY(name)); } \
+    - (void)setAccessibility##name:(id)v { mw_ax_log(#name, v); objc_setAssociatedObject(self, AX_KEY(name), v, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define AX_BOOL(name) \
+    - (BOOL)accessibility##name { return [objc_getAssociatedObject(self, AX_KEY(name)) boolValue]; } \
+    - (void)setAccessibility##name:(BOOL)v { objc_setAssociatedObject(self, AX_KEY(name), [NSNumber numberWithBool:v], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define AX_INT(name) \
+    - (NSInteger)accessibility##name { return [objc_getAssociatedObject(self, AX_KEY(name)) integerValue]; } \
+    - (void)setAccessibility##name:(NSInteger)v { objc_setAssociatedObject(self, AX_KEY(name), [NSNumber numberWithInteger:v], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define AX_RECT(name) \
+    - (NSRect)accessibility##name { return [objc_getAssociatedObject(self, AX_KEY(name)) rectValue]; } \
+    - (void)setAccessibility##name:(NSRect)r { objc_setAssociatedObject(self, AX_KEY(name), [NSValue valueWithRect:r], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+#define AX_RANGE(name) \
+    - (NSRange)accessibility##name { return [objc_getAssociatedObject(self, AX_KEY(name)) rangeValue]; } \
+    - (void)setAccessibility##name:(NSRange)r { objc_setAssociatedObject(self, AX_KEY(name), [NSValue valueWithRange:r], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+AX_OBJ(Children)
+AX_OBJ(ChildrenInNavigationOrder)
+AX_OBJ(Contents)
+AX_OBJ(CustomActions)
+AX_OBJ(Delegate)
+AX_OBJ(Help)
+AX_OBJ(Label)
+AX_OBJ(OverrideParent)
+AX_OBJ(Parent)
+AX_OBJ(Role)
+AX_OBJ(RoleDescription)
+AX_OBJ(SelectedChildren)
+AX_OBJ(Subrole)
+AX_OBJ(Tabs)
+AX_OBJ(Title)
+AX_OBJ(TitleAndCustomizationLabel)
+AX_OBJ(TitleUIElement)
+AX_OBJ(Value)
+AX_OBJ(VisibleChildren)
+AX_OBJ(Window)
+AX_BOOL(Element)
+AX_BOOL(Enabled)
+AX_BOOL(Focused)
+AX_BOOL(IsolatedTreeEnabled)
+AX_BOOL(Selected)
+AX_INT(Index)
+AX_RECT(Frame)
+AX_RANGE(VisibleCharacterRange)
+- (BOOL)isAccessibilityElement { return [self accessibilityElement]; }
+- (BOOL)isAccessibilityEnabled { return [self accessibilityEnabled]; }
+#undef AX_KEY
+#undef AX_OBJ
+#undef AX_BOOL
+#undef AX_INT
+#undef AX_RECT
+#undef AX_RANGE
 @end
 
 /* NSDictionaryOfVariableBindings(a, b) -> @{@"a": a, @"b": b} */
@@ -638,32 +747,158 @@ static NSData *wav_decode(NSData *d, int *rate, int *channels) {
 @property(readonly, copy) NSString *itemIdentifier; @property(copy) NSString *label, *paletteLabel, *toolTip;
 @property(retain) NSImage *image; @property(retain) NSView *view; @property(assign) id target; @property SEL action;
 @property NSInteger tag; @property(getter=isEnabled) BOOL enabled; @property(getter=isBordered) BOOL bordered;
+@property NSInteger visibilityPriority; @property(retain) NSMenuItem *menuFormRepresentation; @property NSSize minSize, maxSize;
 @end
 @implementation NSToolbarItem
 - (instancetype)initWithItemIdentifier:(NSString *)i { if ((self = [super init])) { _itemIdentifier = [i copy]; _enabled = YES; } return self; }
-- (void)dealloc { [_itemIdentifier release]; [_label release]; [_paletteLabel release]; [_toolTip release]; [_image release]; [_view release]; [super dealloc]; }
+- (void)dealloc { [_itemIdentifier release]; [_label release]; [_paletteLabel release]; [_toolTip release]; [_image release]; [_view release]; [_menuFormRepresentation release]; [super dealloc]; }
 - (id)copyWithZone:(NSZone *)z { return [self retain]; }
 - (void)validate {}
+/* remaining private toolbar-item knobs (navigational style, ...): accepted and ignored */
+static void mw_toolbaritem_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_toolbaritem_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 @end
+/* standard toolbar item identifiers (the values are identity tokens, not user-visible text) */
+NSString *const NSToolbarSeparatorItemIdentifier = @"NSToolbarSeparatorItemIdentifier";
+NSString *const NSToolbarSpaceItemIdentifier = @"NSToolbarSpaceItemIdentifier";
+NSString *const NSToolbarFlexibleSpaceItemIdentifier = @"NSToolbarFlexibleSpaceItemIdentifier";
+NSString *const NSToolbarShowColorsItemIdentifier = @"NSToolbarShowColorsItemIdentifier";
+NSString *const NSToolbarShowFontsItemIdentifier = @"NSToolbarShowFontsItemIdentifier";
+NSString *const NSToolbarCustomizeToolbarItemIdentifier = @"NSToolbarCustomizeToolbarItemIdentifier";
+NSString *const NSToolbarPrintItemIdentifier = @"NSToolbarPrintItemIdentifier";
+NSString *const NSToolbarToggleSidebarItemIdentifier = @"NSToolbarToggleSidebarItemIdentifier";
+NSString *const NSToolbarSidebarTrackingSeparatorItemIdentifier = @"NSToolbarSidebarTrackingSeparatorItemIdentifier";
+NSString *const NSToolbarCloudSharingItemIdentifier = @"NSToolbarCloudSharingItemIdentifier";
 @interface NSToolbar : NSObject
 @property(readonly, copy) NSString *identifier; @property(assign) id delegate; @property(getter=isVisible) BOOL visible;
 @property BOOL allowsUserCustomization, autosavesConfiguration, showsBaselineSeparator; @property NSInteger displayMode, sizeMode;
 @property(copy) NSString *selectedItemIdentifier;
 @end
-@implementation NSToolbar { NSMutableArray *_items; }
-- (instancetype)initWithIdentifier:(NSString *)i { if ((self = [super init])) { _identifier = [i copy]; _visible = YES; _items = [[NSMutableArray alloc] init]; } return self; }
+/* The toolbar strip that AppKit puts above the content view. It lays the item views out in one row:
+ * fixed-size items left to right, flexible spaces take the remaining width. */
+@interface NSToolbarBar : NSView { @public __unsafe_unretained NSToolbar *_tb; } @end
+@implementation NSToolbarBar
+- (void)drawRect:(NSRect)r {
+    [[NSColor windowBackgroundColor] set]; NSRectFill(self.bounds);
+    [[NSColor colorWithWhite:1 alpha:0.08] set]; NSRectFill(NSMakeRect(0, 0, self.bounds.size.width, 1));
+}
+- (BOOL)isFlipped { return NO; }
+@end
+@implementation NSToolbar {
+    NSMutableArray *_items;
+    NSMutableArray *_idents;
+    __unsafe_unretained NSWindow *_window;
+    NSToolbarBar *_bar;
+}
+- (instancetype)initWithIdentifier:(NSString *)i { if ((self = [super init])) { _identifier = [i copy]; _visible = YES; _items = [[NSMutableArray alloc] init]; _idents = [[NSMutableArray alloc] init]; } return self; }
 - (instancetype)init { return [self initWithIdentifier:@""]; }
-- (void)dealloc { [_identifier release]; [_items release]; [_selectedItemIdentifier release]; [super dealloc]; }
+- (void)dealloc { [_identifier release]; [_items release]; [_idents release]; [_selectedItemIdentifier release]; [_bar release]; [super dealloc]; }
+- (CGFloat)_mwHeight { return 52; }
+- (NSView *)_mwBarView { return _bar; }
+- (void)_mwRelayout {
+    if (!_bar || !_window) return;
+    NSRect b = _bar.bounds;
+    _bar.hidden = !_visible;
+    if (!_visible) return;
+    /* collect rows: (width, height, view or nil, flex)
+     * flex rows (flexible-space items or items that allow a huge max width) take the remaining space */
+    NSMutableArray *views = [NSMutableArray array];
+    CGFloat fixed = 0, pad = 8, gap = 4;
+    int nflex = 0;
+    for (NSUInteger k = 0; k < _items.count; k++) {
+        id it = _items[k];
+        NSString *ident = _idents[k];
+        if (!ident && [it respondsToSelector:@selector(itemIdentifier)]) ident = [it itemIdentifier];
+        if (!ident) continue;
+        if ([ident isEqual:NSToolbarFlexibleSpaceItemIdentifier]) { nflex++; [views addObject:@[@0, @0, [NSValue valueWithPointer:nil], @1]]; continue; }
+        if ([ident isEqual:NSToolbarSpaceItemIdentifier]) { fixed += 8; [views addObject:@[@8, @0, [NSValue valueWithPointer:nil], @0]]; continue; }
+        if ([ident isEqual:NSToolbarSeparatorItemIdentifier]) { fixed += 1; [views addObject:@[@1, @0, [NSValue valueWithPointer:nil], @0]]; continue; }
+        id v = [it respondsToSelector:@selector(view)] ? [it view] : nil;
+        if (![v isKindOfClass:[NSView class]]) continue;
+        NSSize sz = [v frame].size;
+        NSSize intr = [v respondsToSelector:@selector(intrinsicContentSize)] ? [v intrinsicContentSize] : NSMakeSize(-1, -1);
+        NSSize mn = [it minSize], mx = [it maxSize];
+        CGFloat w = sz.width > 0 ? sz.width : (intr.width > 0 ? intr.width : 0);
+        CGFloat h = sz.height > 0 ? sz.height : (intr.height > 0 ? intr.height : 0);
+        if (mn.width > 0 && w < mn.width) w = mn.width;
+        if (mx.width > 0 && mx.width < w) w = mx.width;
+        /* an icon-only button sizes to its current symbol, not to the title it was fitted to before the image was set */
+        if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v imagePosition] == NSImageOnly && intr.width > 0) { w = intr.width; h = intr.height; }
+        if (h <= 0 || h > b.size.height - 8) h = b.size.height - 16;
+        if (w <= 0) w = 32;
+        BOOL flex = mx.width >= 5000 && mn.width > 0;   /* the address field: grows with the window */
+        if (flex) { nflex++; fixed += mn.width; [views addObject:@[[NSNumber numberWithDouble:mn.width], [NSNumber numberWithDouble:h], [NSValue valueWithPointer:v], @1]]; }
+        else { fixed += w; [views addObject:@[[NSNumber numberWithDouble:w], [NSNumber numberWithDouble:h], [NSValue valueWithPointer:v], @0]]; }
+    }
+    CGFloat totalGaps = gap * (CGFloat)(views.count > 0 ? views.count - 1 : 0) + 2 * pad;
+    CGFloat flex = nflex ? (b.size.width - fixed - totalGaps) / (CGFloat)nflex : 0;
+    if (flex < 0) flex = 0;
+    CGFloat x = pad;
+    if (getenv("SCION_TOOLBAR_DUMP")) {
+        char b2[256]; int n = snprintf(b2, sizeof b2, "[toolbar] bar=%.0fx%.0f items=%lu flex=%.1f\n", (double)b.size.width, (double)b.size.height, (unsigned long)_items.count, (double)flex); write(2, b2, (size_t)n);
+    }
+    for (NSArray *row in views) {
+        CGFloat w = [row[0] doubleValue], h = [row[1] doubleValue];
+        NSView *v = [row[2] pointerValue];
+        if ([row[3] boolValue]) w = w + flex;
+        if (v) {
+            if (v.superview != _bar) { [v retain]; [v removeFromSuperview]; [_bar addSubview:v]; [v release]; }
+            v.translatesAutoresizingMaskIntoConstraints = YES;   /* the toolbar places the item views itself */
+            [v setFrame:NSMakeRect(x, (b.size.height - h) / 2, w, h)];
+            v.hidden = NO;
+        }
+        x += w + gap;
+    }
+    _bar.needsDisplay = YES;
+    [_window _mwSetNeedsRender];
+}
+- (void)_mwAttachToWindow:(NSWindow *)w {
+    if (_window == w) return;
+    _window = w;
+    if (!_bar) { _bar = [[NSToolbarBar alloc] initWithFrame:NSMakeRect(0, 0, 100, [self _mwHeight])]; _bar->_tb = self; _bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin; }
+    NSView *root = [w _mwRootView];
+    if (root && _bar.superview != root) { [_bar removeFromSuperview]; [root addSubview:_bar]; }
+    [self _mwRelayout];
+}
+- (void)_mwWindowResized { [self _mwRelayout]; }
+- (NSWindow *)_containingWindow { return _window; }
+- (NSWindow *)_window { return _window; }
 - (void)setDelegate:(id)d {
     _delegate = d;
     [_items removeAllObjects];
+    [_idents removeAllObjects];
     if ([d respondsToSelector:@selector(toolbarDefaultItemIdentifiers:)] && [d respondsToSelector:@selector(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:)])
-        for (NSString *i in [d toolbarDefaultItemIdentifiers:self]) { id it = [d toolbar:self itemForItemIdentifier:i willBeInsertedIntoToolbar:YES]; if (it) [_items addObject:it]; }
+        for (NSString *i in [d toolbarDefaultItemIdentifiers:self]) { id it = [d toolbar:self itemForItemIdentifier:i willBeInsertedIntoToolbar:YES]; if (it && [it isKindOfClass:[NSToolbarItem class]]) { [_items addObject:it]; [_idents addObject:i ?: @""]; } else if (it) { [_items addObject:it]; [_idents addObject:i ?: @""]; } }
+    if (getenv("SCION_TOOLBAR_DUMP")) {
+        for (NSUInteger k = 0; k < _items.count; k++) {
+            id it = _items[k]; id v = [it respondsToSelector:@selector(view)] ? [it view] : nil;
+            char b2[512]; int n = snprintf(b2, sizeof b2, "[toolbar] #%lu id=%s view=%s frame=%.0fx%.0f intr=%.0fx%.0f min=%.0fx%.0f max=%.0fx%.0f",
+                (unsigned long)k, [_idents[k] UTF8String] ?: "?", v ? class_getName(object_getClass(v)) : "nil",
+                (double)[v frame].size.width, (double)[v frame].size.height, (double)[v intrinsicContentSize].width, (double)[v intrinsicContentSize].height,
+                (double)[it minSize].width, (double)[it minSize].height, (double)[it maxSize].width, (double)[it maxSize].height);
+            if ([v isKindOfClass:[NSButton class]])
+                n += snprintf(b2 + n, sizeof b2 - (size_t)n, " title=%s imgPos=%ld", [[(NSButton *)v title] UTF8String] ?: "", (long)[(NSButton *)v imagePosition]);
+            n += snprintf(b2 + n, sizeof b2 - (size_t)n, "\n");
+            write(2, b2, (size_t)n);
+        }
+    }
+    if (_window) [self _mwRelayout];
 }
-- (NSArray *)items { return [[_items copy] autorelease]; }
+- (NSArray *)items { NSMutableArray *a = [NSMutableArray array]; for (id it in _items) if (it != [NSNull null]) [a addObject:it]; return a; }
 - (NSArray *)visibleItems { return [self items]; }
-- (void)insertItemWithItemIdentifier:(NSString *)i atIndex:(NSInteger)n {}
-- (void)removeItemAtIndex:(NSInteger)n { if (n >= 0 && n < (NSInteger)_items.count) [_items removeObjectAtIndex:(NSUInteger)n]; }
+- (void)insertItemWithItemIdentifier:(NSString *)i atIndex:(NSInteger)n {
+    if ([_delegate respondsToSelector:@selector(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:)] && i) {
+        id it = [_delegate toolbar:self itemForItemIdentifier:i willBeInsertedIntoToolbar:YES];
+        if (it) { if (n < 0 || n > (NSInteger)_items.count) n = (NSInteger)_items.count; [_items insertObject:it atIndex:(NSUInteger)n]; if (_window) [self _mwRelayout]; }
+    }
+}
+- (void)removeItemAtIndex:(NSInteger)n { if (n >= 0 && n < (NSInteger)_items.count) { [_items removeObjectAtIndex:(NSUInteger)n]; if (_window) [self _mwRelayout]; } }
 - (void)validateVisibleItems {}
 @end
 
@@ -769,6 +1004,11 @@ static NSData *wav_decode(NSData *d, int *rate, int *channels) {
     objc_setAssociatedObject(c, "mw_parent", nil, OBJC_ASSOCIATION_ASSIGN);
     [a removeObjectAtIndex:(NSUInteger)i];
 }
+- (void)removeChildViewController:(NSViewController *)c {
+    NSMutableArray *a = [self _mwChildren:NO];
+    NSUInteger i = a ? [a indexOfObjectIdenticalTo:c] : NSNotFound;
+    if (i != NSNotFound) [self removeChildViewControllerAtIndex:(NSInteger)i];
+}
 - (void)removeFromParentViewController {
     NSViewController *p = [self parentViewController];
     if (!p) return;
@@ -787,7 +1027,13 @@ static NSData *wav_decode(NSData *d, int *rate, int *channels) {
     if (h) h();
 }
 @end
+/* NSAnimatablePropertyContainer: animations are not run here (the animator is the object itself),
+ * but the dictionary is kept because apps set and read it back */
 @implementation NSLayoutConstraint (MWAnimator) - (instancetype)animator { return self; } @end
+@implementation NSObject (MWAnimations)
+- (NSDictionary *)animations { return objc_getAssociatedObject(self, @selector(animations)); }
+- (void)setAnimations:(NSDictionary *)a { objc_setAssociatedObject(self, @selector(animations), a, OBJC_ASSOCIATION_COPY_NONATOMIC); }
+@end
 /* -[NSImage setName:]: registers the image for +imageNamed: (ponytail: kept here, +imageNamed: does not consult it yet) */
 @implementation NSImage (MWName)
 - (BOOL)setName:(NSString *)n { objc_setAssociatedObject(self, @selector(name), n, OBJC_ASSOCIATION_COPY_NONATOMIC); return YES; }

@@ -367,14 +367,30 @@ static int fold(int c) { return c < 128 ? tolower(c) : c; }
 @end
 
 /* ================================================================ concrete immutable */
+static int is_fmo(const unichar *u, NSUInteger n) {
+    static const char *s = "FormMetadataObserver";
+    if (!u || n != 20) return 0;
+    for (NSUInteger i = 0; i < 20; i++) if (u[i] != (unsigned char)s[i]) return 0;
+    return 1;
+}
 @implementation __NSStringImpl
 - (instancetype)_initTakingUTF16:(unichar *)u length:(NSUInteger)n { _u = u; _n = n; return self; }
-- (void)dealloc { free(_u); free(_utf8); [super dealloc]; }
+- (void)dealloc {
+    if (getenv("SCION_PROTO_DEBUG") && is_fmo(_u, _n)) {
+        char b[128]; int l = snprintf(b, sizeof b, "SCION_PROTO: dealloc FMO %p\n", self); if (l > 0) write(2, b, l);
+    }
+    free(_u); free(_utf8); [super dealloc];
+}
 - (NSUInteger)length { return _n; }
 - (unichar)characterAtIndex:(NSUInteger)i { if (i >= _n) mw_raise("NSRangeException", "characterAtIndex: index out of bounds"); return _u[i]; }
 - (void)getCharacters:(unichar *)b range:(NSRange)r { memcpy(b, _u + r.location, r.length * 2); }
 - (const char *)UTF8String { if (!_utf8) _utf8 = mw_utf16_to_utf8(_u, _n, 0); return _utf8; }
-- (id)copyWithZone:(NSZone *)z { return [self retain]; }
+- (id)copyWithZone:(NSZone *)z {
+    if (getenv("SCION_PROTO_DEBUG") && is_fmo(_u, _n)) {
+        char b[160]; int l = snprintf(b, sizeof b, "SCION_PROTO: copy FMO %p from %p\n", self, __builtin_return_address(0)); if (l > 0) write(2, b, l);
+    }
+    return [self retain];
+}
 @end
 
 /* ================================================================ mutable */

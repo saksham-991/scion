@@ -825,6 +825,10 @@ CFTypeID CFGetTypeID(CFTypeRef o) {
     if ([x isKindOfClass:[NSURL class]]) return 29;
     if ([x isKindOfClass:[NSError class]]) return 43;
     if ([x isKindOfClass:[NSCharacterSet class]]) return 25;
+    /* CGColor/CGColorSpace (AppKit's cg.m) are checked by name: Foundation cannot link against AppKit */
+    Class cgColorClass = NSClassFromString(@"_MWCGColor"), cgSpaceClass = NSClassFromString(@"_MWCGColorSpace");
+    if (cgColorClass && [x isKindOfClass:cgColorClass]) return 62;
+    if (cgSpaceClass && [x isKindOfClass:cgSpaceClass]) return 63;
     return 1;
 }
 /* both must agree with -[NSString hash] (FNV-1a over UTF-16 units) */

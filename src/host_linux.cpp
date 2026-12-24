@@ -37,6 +37,7 @@
 #include <atomic>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 
 bool g_trace = false;
 bool g_guest_arm = false;
@@ -406,7 +407,13 @@ uint64_t missing_import_stub(const char *name) {
 }
 HCABI A hc_exit(A code, A, A, A, A, A) {
     if ((uint32_t)code >= 0x53430000u && (uint32_t)code - 0x53430000u < g_named_imports.size()) {
-        fprintf(stderr, "[scion] called missing import: %s\n", g_named_imports[(uint32_t)code - 0x53430000u].c_str());
+        const std::string &name = g_named_imports[(uint32_t)code - 0x53430000u];
+        if (getenv("SCION_MISSING_TOLERATE")) {
+            static std::unordered_set<std::string> seen_missing;
+            if (seen_missing.insert(name).second) fprintf(stderr, "[scion] tolerated missing import: %s\n", name.c_str());
+            return 0;
+        }
+        fprintf(stderr, "[scion] called missing import: %s\n", name.c_str());
         code = 126;
     }
     TRACE("exit(%lld)\n", (long long)code);
@@ -618,6 +625,8 @@ static void guest_backtrace(uint64_t pc, uint64_t fp) {
     }
 }
 HC hc_log(A msg, A fp, A, A, A, A) { fprintf(stderr, "[scion] %s\n", (const char *)msg); if (fp) guest_backtrace(0, (uint64_t)fp); return 0; }
+extern "C" void scion_guest_bt(uint64_t fp) { guest_backtrace(0, fp); }
+extern "C" void scion_guest_sym(uint64_t x) { print_guest_addr("addr", x); }
 static const char *signame(int s) {
     switch (s) { case D_SIGSEGV: return "Segmentation fault: 11"; case D_SIGBUS: return "Bus error: 10"; case D_SIGILL: return "Illegal instruction: 4";
                  case D_SIGFPE: return "Floating point exception: 8"; case D_SIGTRAP: return "Trace/BPT trap: 5"; case D_SIGABRT: return "Abort trap: 6"; }

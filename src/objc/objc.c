@@ -14,7 +14,7 @@ typedef signed char BOOL;
 
 void *malloc(size_t); void *calloc(size_t, size_t); void *realloc(void *, size_t); void free(void *);
 void *memset(void *, int, size_t); void *memcpy(void *, const void *, size_t); size_t strlen(const char *);
-int strcmp(const char *, const char *); int strncmp(const char *, const char *, size_t);
+int strcmp(const char *, const char *); int strncmp(const char *, const char *, size_t); char *strstr(const char *, const char *);
 long write(int, const void *, size_t); void abort(void);
 int open(const char *, int, ...); long read(int, void *, size_t); int close(int);
 typedef uint64_t pthread_mutex_t[8];
@@ -27,6 +27,8 @@ void _Block_use_RR2(const struct Block_callbacks_RR *);
 extern void *_NSConcreteStackBlock[32], *_NSConcreteMallocBlock[32], *_NSConcreteGlobalBlock[32];
 
 char *getenv(const char *); int snprintf(char *, size_t, const char *, ...);
+void *__cxa_current_exception_type(void); void *__cxa_current_primary_exception(void);
+int scion_diag_armed;   /* diagnostic: counts objc_retainAutoreleasedReturnValue calls after the FormMetadataObserver interface is built */
 static void say(const char *s) { write(2, s, strlen(s)); }
 static void die2(const char *a, const char *b) { say("objc[scion]: "); say(a); if (b) say(b); say("\n"); abort(); }
 
@@ -291,17 +293,97 @@ static void initialize_class(Class c) {
     cls->rw->initialized = 1;
 }
 
+/* SCION_FORCE_STUB: |-separated entries `-[Class sel]` (or `+[`), Class may be `*`. Unlike
+ * shims these answer a message that IS implemented: the resolved implementation is replaced
+ * with one that returns 0, once per (class, selector) — the stub is cached like any method. */
+struct fstub { char meta; char *cls, *sel; };
+static struct fstub *fstubs; static size_t nfstubs;
+extern char *strndup(const char *, size_t);
+static IMP scion_fstub_imp(id self, SEL sel) { return 0; }
+static void fstub_load(void) {
+    const char *list = getenv("SCION_FORCE_STUB");
+    while (list && *list) {
+        const char *end = list; while (*end && *end != '|') end++;
+        if (end - list > 3 && (*list == '-' || *list == '+') && list[1] == '[') {
+            const char *c = list + 2, *sp = c;
+            while (sp < end && *sp != ' ' && *sp != '\t' && *sp != ']') sp++;
+            const char *s = sp; while (s < end && (*s == ' ' || *s == '\t')) s++;
+            const char *se = s; while (se < end && *se != ']') se++;
+            if (sp > c && se > s && se < end) {
+                fstubs = realloc(fstubs, (nfstubs + 1) * sizeof *fstubs);
+                struct fstub *f = &fstubs[nfstubs++];
+                f->meta = *list;
+                f->cls = strndup(c, (size_t)(sp - c));
+                f->sel = strndup(s, (size_t)(se - s));
+            }
+        }
+        list = *end ? end + 1 : end;
+    }
+}
+IMP imp_implementationWithBlock(id block) { (void)block; return (IMP)scion_fstub_imp; }
+BOOL imp_removeBlock(IMP anImp) { (void)anImp; return (BOOL)1; }
 extern void _objc_msgForward(void);
 IMP _scion_objc_lookup(id self, SEL sel, Class cls) {
     if (!cls) return (IMP)_objc_msgForward;
+    /* A corrupt isa (e.g. UTF-16 CFString bytes) is never aligned; do not dereference it. */
+    if ((uintptr_t)cls & 7) {
+        if (getenv("SCION_TRACE_BADCLS")) {
+            char b[400]; int n = snprintf(b, sizeof b, "[badcls] cls=%p self=%p sel=%s\n",
+                (void *)cls, (void *)self, (const char *)sel);
+            write(2, b, (size_t)n);
+        }
+        return (IMP)scion_fstub_imp;
+    }
+    if (!(cls->bits & ~(uintptr_t)7) && getenv("SCION_TRACE_BADCLS")) {  /* diagnostic: an isa that is not a real class */
+        char b[400]; int n = snprintf(b, sizeof b, "[badcls] cls=%p self=%p sel=%s isa=%p super=%p cache=%p rw=%p bits=%p\n",
+            (void *)cls, (void *)self, (const char *)sel, (void *)cls->isa, (void *)cls->superclass, cls->cache, (void *)cls->rw, (void *)cls->bits);
+        write(2, b, (size_t)n);
+    }
     /* first message to a class goes to its metaclass: realize the class itself too (categories, +initialize) */
     if (IS_META(cls) && self && self->isa == cls) realize((Class)self);
     realize(cls);
     initialize_class(cls);
     IMP imp = find_method(cls, sel);
+    /* SCION_FORCE_STUB=|[-Class sel]|...: force-return 0 from a message even when a guest
+     * implementation exists (shims fill gaps only). Safari bring-up: the start-page load
+     * inside showWindow: never returns, so the window is never ordered on screen. */
+    static int fstub_on = -1;
+    if (fstub_on < 0) { fstub_on = getenv("SCION_FORCE_STUB") != 0; if (fstub_on) fstub_load(); }
+    if (fstub_on && imp) {
+        char fmeta = IS_META(cls) ? '+' : '-';
+        for (size_t i = 0; i < nfstubs; i++) {
+            struct fstub *f = &fstubs[i];
+            if (f->meta == fmeta && !strcmp(f->sel, sel) &&
+                (f->cls[0] == '*' && !f->cls[1] || !strcmp(f->cls, RO(cls)->name))) {
+                char b[256]; int n = snprintf(b, sizeof b, "[forcestub] %c[%s %s] -> 0\n", fmeta, RO(cls)->name, (const char *)sel);
+                if (n > 0) write(2, b, (size_t)n);
+                imp = (IMP)scion_fstub_imp; break;
+            }
+        }
+    }
     static int trace = -1;   /* SCION_TRACE_MSG=1: the first send of each selector to each class (a cache miss) */
     if (trace < 0) trace = getenv("SCION_TRACE_MSG") != 0;
-    if (trace) { char b[512]; int n = snprintf(b, sizeof b, "[msg] %c[%s %s]%s\n", IS_META(cls) ? '+' : '-', RO(cls)->name, (const char *)sel, imp ? "" : " (not implemented)"); write(2, b, (size_t)n); }
+    if (trace) { char b[512]; int n = snprintf(b, sizeof b, "[msg] %c[%s(%p) %s]%s\n", IS_META(cls) ? '+' : '-', RO(cls)->name, (void *)cls, (const char *)sel, imp ? "" : " (not implemented)"); write(2, b, (size_t)n); }
+    if (trace && sel == S("_apiObject")) {   /* diagnostic: the WKObject extra-space base depends on the class's instance size */
+        char b[400]; int n = snprintf(b, sizeof b, "[apiobj] self=%p cls=%p(%s) imp=%p ro.size=%u rw.size=%u realized=%d super=%s/%zu\n",
+            (void *)self, (void *)cls, RO(cls)->name, (void *)imp, RO(cls)->instanceSize,
+            cls->rw ? cls->rw->instanceSize : 0, cls->rw ? cls->rw->realized : -1,
+            cls->superclass ? RO(cls->superclass)->name : "-", cls->superclass && cls->superclass->rw ? cls->superclass->rw->instanceSize : 0);
+        write(2, b, (size_t)n);
+    }
+    if (getenv("SCION_PROTO_DEBUG")) {   /* diagnostic: watch the _WKRemoteObjectInterface built for FormMetadataObserver */
+        const char *cn = RO(cls)->name;
+        if (cn && strstr(cn, "RemoteObjectInterface") && !IS_META(cls)) {
+            char b[288]; int n = 0;
+            if (sel == S("identifier"))
+                n = snprintf(b, sizeof b, "scion: [%p %s identifier] isa=%s f8(id)=%p f10=%p f18(proto)=%p\n", self, cn, RO(self->isa)->name,
+                             *(void **)((char *)self + 8), *(void **)((char *)self + 0x10), *(void **)((char *)self + 0x18));
+            else if (sel == S("initWithProtocol:identifier:"))
+                n = snprintf(b, sizeof b, "scion: [%p initWithProtocol:identifier:] isa=%s\n", self, RO(self->isa)->name);
+            if (n > 0) write(2, b, (size_t)n);
+            if (sel == S("initWithProtocol:identifier:")) scion_diag_armed = 1;
+        }
+    }
     if (!imp) { /* dynamic resolution */
         int meta = IS_META(cls);
         SEL r = S(meta ? "resolveClassMethod:" : "resolveInstanceMethod:");
@@ -415,6 +497,7 @@ static int shim_lookup(id self, SEL sel, void *frame) {
  * signature), else -doesNotRecognizeSelector:. A NULL result tells the stub the call is done. */
 int (*_scion_forward_invocation_hook)(id self, SEL sel, void *frame);
 id _scion_objc_forward_target(id self, SEL sel, void *frame) {
+    if (!self || !self->isa) return 0;
     SEL f = S("forwardingTargetForSelector:");
     IMP fi = find_method(self->isa, f);
     if (fi && sel != f) { id t = ((id (*)(id, SEL, SEL))fi)(self, f, sel); if (t && t != self) return t; }
@@ -432,6 +515,16 @@ id _scion_objc_forward_target(id self, SEL sel, void *frame) {
         return 0;
     }
     IMP d = find_method(self->isa, S("doesNotRecognizeSelector:"));
+    {   /* where the failing send came from: the forwarding stub keeps the caller's return address */
+#if defined(__x86_64__)
+        uint64_t lr = ((uint64_t *)frame)[25];
+#else
+        uint64_t lr = ((uint64_t *)frame)[27];
+#endif
+        char b[160]; int n = snprintf(b, sizeof b, "objc[scion]: unrecognized selector -%s sent to %s from 0x%llx\n",
+                                      sel, RO(self->isa)->name, (unsigned long long)lr);
+        if (n > 0) write(2, b, (size_t)n);
+    }
     if (d) ((void (*)(id, SEL, SEL))d)(self, S("doesNotRecognizeSelector:"), sel);
     say("objc[scion]: unrecognized selector -"); say(sel); say(" sent to instance of "); say(RO(self->isa)->name); say("\n");
     abort();
@@ -462,10 +555,39 @@ static void call_load(Class c) {
     if (ml) for (uint32_t i = 0; i < ml->count; i++) { SEL n; const char *t; IMP imp; ml_get(ml, i, &n, &t, &imp, 0); if (n == S("load")) l = imp; }
     if (l) ((void (*)(Class, SEL))l)(c, S("load"));
 }
+/* ---- diagnostic: remember every __objc_protoref slot we canonicalized, so a later bad
+ * protocol pointer can be traced back to a slot that changed under us. ---- */
+#define PROTO_SLOT_MAX 16384
+static struct { struct protocol_t **ref; struct protocol_t *val; } proto_slots[PROTO_SLOT_MAX];
+static int proto_slot_n;
+static void proto_slot_report(void) {
+    int changed = 0;
+    for (int i = 0; i < proto_slot_n; i++) {
+        struct protocol_t *now = *proto_slots[i].ref;
+        if ((uintptr_t)now < 0x10000) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "scion: proto slot %p was %p (%s) now %p\n", (void *)proto_slots[i].ref,
+                     (void *)proto_slots[i].val, proto_slots[i].val && proto_slots[i].val->name ? proto_slots[i].val->name : "?", (void *)now);
+            say(msg); changed++;
+        }
+    }
+    { char msg[128]; snprintf(msg, sizeof msg, "scion: proto slot report: %d tracked, %d changed\n", proto_slot_n, changed); say(msg); }
+}
 static void canon_protocol(struct protocol_t **ref) {
+    if (getenv("SCION_PROTO_DEBUG")) {
+        char msg[256];
+        struct protocol_t *r = *ref;
+        snprintf(msg, sizeof msg, "scion: canon_protocol ref=%p val=%p name=%s\n", (void *)ref, (void *)r,
+                 (uintptr_t)r >= 0x10000 && r->name ? r->name : "<bad>");
+        say(msg);
+    }
     struct protocol_t *p = sm_get(&protocols, (*ref)->name);
     if (!p) { p = *ref; sm_put(&protocols, p->name, p); if (Protocol_class) p->isa = Protocol_class; }
+    if (getenv("SCION_PROTO_DEBUG") && (uintptr_t)p < 0x10000) {
+        char msg[192]; snprintf(msg, sizeof msg, "scion: canon_protocol -> BAD %p for %s\n", (void *)p, (*ref)->name); say(msg);
+    }
     *ref = p;
+    if (proto_slot_n < PROTO_SLOT_MAX) { proto_slots[proto_slot_n].ref = ref; proto_slots[proto_slot_n].val = p; proto_slot_n++; }
 }
 static void runtime_init(void);
 void _scion_objc_image(struct mh *h, intptr_t slide) {
@@ -568,7 +690,16 @@ id objc_autorelease(id o) { if (!o) return o; return objc_msgSend(o, s_autorelea
 id objc_retainAutorelease(id o) { return objc_autorelease(objc_retain(o)); }
 id objc_autoreleaseReturnValue(id o) { return objc_autorelease(o); }
 id objc_retainAutoreleaseReturnValue(id o) { return objc_autorelease(objc_retain(o)); }
-id objc_retainAutoreleasedReturnValue(id o) { return objc_retain(o); }
+id objc_retainAutoreleasedReturnValue(id o) {
+    id r = objc_retain(o);
+    if (scion_diag_armed && scion_diag_armed < 40) {   /* diagnostic: what Safari keeps right after building the interface */
+        char b[192]; int n = snprintf(b, sizeof b, "scion: RARV[%d] o=%p isa=%p f8=%p -> %p\n", scion_diag_armed,
+                                      o, o ? *(void **)o : 0, o ? *(void **)((char *)o + 8) : 0, r);
+        if (n > 0) write(2, b, (size_t)n);
+        scion_diag_armed++;
+    }
+    return r;
+}
 id objc_claimAutoreleasedReturnValue(id o) { return objc_retain(o); }
 id objc_unsafeClaimAutoreleasedReturnValue(id o) { return o; }
 id objc_retainBlock(id b) { return (id)_Block_copy(b); }
@@ -639,6 +770,22 @@ static struct ptrmap assoc; /* object -> struct alist* */
 struct aent { const void *key; id value; uintptr_t policy; };
 struct alist { size_t n, cap; struct aent e[]; };
 void objc_setAssociatedObject(id o, const void *key, id value, uintptr_t policy) {
+    if (getenv("SCION_TRACE_ASSOC")) {   /* diagnostic: associated-object traffic with the caller */
+        Class oc = (o && !((uintptr_t)o >> 63)) ? ((struct objc_object *)o)->isa : 0;
+        char b[320]; int n = snprintf(b, sizeof b, "[assoc] o=%p(%s) key=%p(%s) value=%p policy=%lx lr=%p\n",
+            (void *)o, oc ? RO(oc)->name : "nil", key, key ? (const char *)key : "", (void *)value,
+            (unsigned long)policy, __builtin_return_address(0));
+        write(2, b, (size_t)n);
+        if ((uintptr_t)value >> 63) {   /* not a pointer: is an exception being processed? */
+            struct { void *vtable; const char *name; Class cls; } *t = __cxa_current_exception_type();
+            void *p = __cxa_current_primary_exception();
+            id e = p ? *(id *)p : 0;
+            Class ec = (e && !((uintptr_t)e >> 63)) ? ((struct objc_object *)e)->isa : 0;
+            n = snprintf(b, sizeof b, "[assoc] exception type=%s(%p) obj=%p(%s)\n",
+                t && t->name ? t->name : "none", (void *)t, (void *)e, ec ? RO(ec)->name : "nil");
+            write(2, b, (size_t)n);
+        }
+    }
     if (policy & 3) value = (policy & 3) == 3 ? objc_msgSend(value, s_copy) : objc_retain(value);
     id old = 0; uintptr_t oldp = 0;
     pthread_mutex_lock(&assoclock);
@@ -847,6 +994,11 @@ static void objc_terminate_handler(void) {
     abort();
 }
 void objc_exception_throw(id obj) {
+    if (getenv("SCION_TRACE_EXC")) {   /* diagnostic: every exception thrown, with the throwing caller */
+        char b[320]; int n = snprintf(b, sizeof b, "[exc] throw %s(%p) lr=%p\n",
+            obj ? RO(obj->isa)->name : "nil", (void *)obj, __builtin_return_address(0));
+        write(2, b, (size_t)n);
+    }
     static int once; if (!once) { once = 1; old_terminate = _ZSt13set_terminatePFvvE(objc_terminate_handler); }
     if (preprocessor) obj = preprocessor(obj);
     struct objc_exception *x = __cxa_allocate_exception(sizeof *x);
@@ -893,7 +1045,20 @@ size_t class_getInstanceSize(Class c) { if (!c) return 0; realize(c); return c->
 Class object_getClass(id o) { return o ? o->isa : 0; }
 Class object_setClass(id o, Class c) { Class old = o ? o->isa : 0; if (o) o->isa = c; return old; }
 const char *object_getClassName(id o) { return class_getName(object_getClass(o)); }
-void *object_getIndexedIvars(id o) { return o ? (char *)o + class_getInstanceSize(o->isa) : 0; }
+void *object_getIndexedIvars(id o) {
+    void *r = o ? (char *)o + class_getInstanceSize(o->isa) : 0;
+    size_t sz = o ? class_getInstanceSize(o->isa) : 0;
+    if (getenv("SCION_PROTO_DEBUG") && o && ((sz & 7) || sz < 8)) {
+        char b[320];
+        int n = snprintf(b, sizeof b, "SCION_INDEXED_IVARS_BAD o=%p isa=%p(%s) size=%zu ro.size=%u ro.start=%u super=%s/%zu -> %p\n",
+                         (void *)o, (void *)o->isa, class_getName(o->isa), sz,
+                         o->isa->rw ? RO(o->isa)->instanceSize : 0, o->isa->rw ? RO(o->isa)->instanceStart : 0,
+                         o->isa->superclass ? class_getName(o->isa->superclass) : "-",
+                         o->isa->superclass ? class_getInstanceSize(o->isa->superclass) : 0, r);
+        write(2, b, (size_t)n);
+    }
+    return r;
+}
 BOOL object_isClass(id o) { return o && IS_META(o->isa); }
 IMP class_getMethodImplementation(Class c, SEL s) { IMP i = _scion_objc_lookup(0, s, c); return i; }
 BOOL class_respondsToSelector(Class c, SEL s) { return c && find_method(c, s) != 0; }
@@ -990,6 +1155,60 @@ IMP class_replaceMethod(Class c, SEL s, IMP imp, const char *types) {
 }
 void *objc_getProtocol(const char *n) { lock_rt(); void *p = sm_get(&protocols, n); unlock_rt(); return p; }
 const char *protocol_getName(struct protocol_t *p) { return p ? p->name : 0; }
+/* NOTE: like Apple's libobjc, the public API returns a plain Protocol* array (not a
+ * protocol_list_t): WTF's protocol_copyProtocolListSpan wraps the return value in a
+ * std::span and initializeMethods iterates it element by element. */
+struct protocol_t **protocol_copyProtocolList(struct protocol_t *p, unsigned int *outCount) {
+    struct protocol_list_t *plist = (uintptr_t)p >= 0x10000 ? p->protocols : 0;
+    if ((uintptr_t)plist < 0x10000) plist = 0;   /* unrelocated/bogus pointer */
+    if (getenv("SCION_PROTO_DEBUG")) {
+        if ((uintptr_t)p < 0x10000) {
+            char msg[192]; snprintf(msg, sizeof msg, "scion: protocol_copyProtocolList: bad protocol %p list %p\n", (void *)p, (void *)plist); say(msg);
+            proto_slot_report();
+        } else {
+            char msg[256]; snprintf(msg, sizeof msg, "scion: protocol_copyProtocolList(%p %s) list %p\n", (void *)p, p->name ? p->name : "?", (void *)plist); say(msg);
+        }
+    }
+    uintptr_t n = plist ? plist->count : 0;
+    uintptr_t m = 0;
+    struct protocol_t **l = n ? malloc(n * sizeof(struct protocol_t *)) : 0;
+    for (uintptr_t i = 0; i < n; i++) {
+        struct protocol_t *e = plist->list[i];
+        if ((uintptr_t)e < 0x10000) {   /* not a pointer: skip instead of crashing on it */
+            if (getenv("SCION_PROTO_DEBUG")) { char msg[192]; snprintf(msg, sizeof msg, "scion: protocol %s: skipping bad parent protocol %p\n", p->name, (void *)e); say(msg); }
+            continue;
+        }
+        l[m++] = e;
+    }
+    if (outCount) *outCount = (unsigned int)m;
+    return m ? l : 0;
+}
+struct objc_method_description { SEL name; const char *types; };
+struct objc_method_description *protocol_copyMethodDescriptionList(struct protocol_t *p, BOOL isRequiredMethod, BOOL isInstanceMethod, unsigned int *outCount) {
+    if (outCount) *outCount = 0;
+    if ((uintptr_t)p < 0x10000) {
+        if (getenv("SCION_PROTO_DEBUG")) { char msg[160]; snprintf(msg, sizeof msg, "scion: protocol_copyMethodDescriptionList: bad protocol %p\n", (void *)p); say(msg); }
+        if (getenv("SCION_PROTO_ABORT")) abort();   /* diagnostic: let the runtime print the caller chain */
+        return 0;
+    }
+    struct method_list_t *ml = isRequiredMethod
+        ? (isInstanceMethod ? p->instanceMethods : p->classMethods)
+        : (isInstanceMethod ? p->optionalInstanceMethods : p->optionalClassMethods);
+    if ((uintptr_t)ml < 0x10000) ml = 0;
+    if (!ml || !ml->count) return 0;
+    fixup_mlist(ml);
+    uint32_t n = ml->count, m = 0;
+    struct objc_method_description *d = malloc(n * sizeof *d);
+    if (!d) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        SEL name; const char *types; IMP imp;
+        ml_get(ml, i, &name, &types, &imp, 0);
+        if (!name) continue;
+        d[m].name = name; d[m].types = types; m++;
+    }
+    if (outCount) *outCount = m;
+    return m ? d : 0;
+}
 static BOOL proto_conforms(struct protocol_t *a, struct protocol_t *b) {
     if (!a || !b) return 0;
     if (a == b || !strcmp(a->name, b->name)) return 1;
@@ -1076,7 +1295,6 @@ const char **objc_copyClassNamesForImage(const char *image, unsigned *out) {
     if (!k) { free(names); return 0; }
     return names;
 }
-struct objc_method_description { SEL name; const char *types; };
 static int md_find(struct method_list_t *ml, SEL s, struct objc_method_description *d) {
     if (!ml) return 0;
     for (uint32_t i = 0; i < ml->count; i++) { SEL n; const char *t; IMP imp; int32_t *slot; ml_get(ml, i, &n, &t, &imp, &slot); if (n == s || (n && !strcmp(n, s))) { d->name = s; d->types = t; return 1; } }
@@ -1089,6 +1307,12 @@ struct objc_method_description protocol_getMethodDescription(struct protocol_t *
     if (md_find(ml, s, &d)) return d;
     if (p->protocols) for (uintptr_t i = 0; i < p->protocols->count; i++) { d = protocol_getMethodDescription(p->protocols->list[i], s, required, instance); if (d.name) return d; }
     return d;
+}
+/* private: WebKit calls this instead of protocol_getMethodDescription in places */
+const char *_protocol_getMethodTypeEncoding(struct protocol_t *p, SEL s, BOOL required, BOOL instance) {
+    if ((uintptr_t)p < 0x10000) return 0;
+    struct objc_method_description d = protocol_getMethodDescription(p, s, required, instance);
+    return d.types;
 }
 void objc_registerClassPair(Class c) { realize(c); lock_rt(); sm_put(&classes, RO(c)->name, c); unlock_rt(); }
 BOOL class_addIvar(Class c, const char *n, size_t size, uint8_t align, const char *types) {

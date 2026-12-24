@@ -275,6 +275,16 @@ char *xar_get_safe_path(void *f) { return 0; }
 /* ---------------- AccessibilityUtilities (libAccessibility), weak imports WebKit calls unchecked ---------------- */
 _Bool _AXSEnhanceTextLegibilityEnabled(void) { return 0; }
 
+/* ---------------- CoreServices: analytics telemetry predicate, weak import SafariCore calls unchecked ---------------- */
+_Bool AnalyticsIsEventUsed(void *event) { return 0; }
+void AnalyticsSendEvent(void *name, void *payload) { (void)name; (void)payload; }
+void AnalyticsSendEventLazy(void *name, void *payload) { (void)name; (void)payload; }
+
+/* ---------------- libsystem_networkextension: crash-tracker hooks WebKit soft-links (aliased to libSystem) ---------------- */
+_Bool ne_tracker_should_save_stacktrace(void) { return 0; }
+void *ne_tracker_copy_current_stacktrace(void) { return 0; }
+void ne_tracker_create_xcode_issue(void *a, void *b, void *c, void *d) { }
+
 /* ---------------- FamilyControls: no parental controls are configured ---------------- */
 _Bool FCSafariHasWebSiteRestrictions(void) { return 0; }
 
@@ -331,8 +341,12 @@ const void *LSSharedFileListItemCopyResolvedURL(void *item, uint32_t flags, void
 int LSSharedFileListItemRemove(void *list, void *item) { return -50; }
 const void *LSCopyDefaultRoleHandlerForContentType(const void *type, uint32_t role) { return 0; }
 const void *LSCopyDefaultHandlerForURLScheme(const void *scheme) { return 0; }
+const void *LSCopyDefaultApplicationURLForURL(const void *url, unsigned long roleMask, void **error) { if (error) *error = 0; return 0; }
 /* no LaunchServices application database: no handler apps for a bundle id */
 const void *LSCopyApplicationURLsForBundleIdentifier(const void *bundleId, void **outError) { if (outError) *outError = 0; return 0; }
+int _LSDeleteQuarantineHistoryInDateRange(void *start, void *end) { (void)start; (void)end; return 0; }
+int _LSDeleteQuarantineHistory(void) { return 0; }
+int LSRegisterURL(const void *url, int update) { (void)url; (void)update; return 0; }
 
 /* ---------------- Launch Services template app proxy: no template application ---------------- */
 int _LSTemplateProxyApplicationInitialize(void *a, void *b, void *c, void *d) { return 0; }

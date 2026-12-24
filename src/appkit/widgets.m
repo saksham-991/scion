@@ -22,6 +22,17 @@ static NSColor *rgba(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 }
 - (void)dealloc { if (_cg) CGColorRelease(_cg); [super dealloc]; }
 - (id)copyWithZone:(NSZone *)z { return [self retain]; }
+/* private AppKit: the color adjusted for a system effect (pressed, disabled, ...); the plain color is fine here */
+- (NSColor *)colorWithSystemEffect:(NSInteger)effect { (void)effect; return self; }
+/* any other system color (detailAccentColor, ...): a neutral gray rather than a crash */
+static id mw_color_stub(id self, SEL _cmd) { return [NSColor colorWithWhite:0.5 alpha:1]; }
++ (BOOL)resolveClassMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 5 && !strchr(n, ':') && !strcmp(n + l - 5, "Color")) {
+        class_addMethod(object_getClass(self), sel, (IMP)mw_color_stub, "@@:"); return YES;
+    }
+    return [super resolveClassMethod:sel];
+}
 + (NSColor *)colorWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a { return rgba(r, g, b, a); }
 + (NSColor *)colorWithSRGBRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a { return rgba(r, g, b, a); }
 + (NSColor *)colorWithCalibratedRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a { return rgba(r, g, b, a); }
@@ -43,6 +54,17 @@ static NSColor *rgba(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 }
 + (NSColor *)colorWithName:(NSString *)n dynamicProvider:(NSColor * (^)(NSAppearance *))p { return p([NSApp effectiveAppearance]); }
 + (NSColor *)colorWithPatternImage:(NSImage *)i { return rgba(0.5, 0.5, 0.5, 1); }
+/* private AppKit: Safari asks for its tab-bar colors by the _NSTabBar* names (dark appearance values) */
++ (NSColor *)_tabBarColorNamed:(NSString *)n {
+    if ([n containsString:@"TabFillColorActiveWindow"]) return rgba(0.255, 0.255, 0.275, 1);
+    if ([n containsString:@"InactiveTabHoverColor"]) return rgba(1, 1, 1, 0.10);
+    if ([n containsString:@"InactiveTabMouseDownEndColor"]) return rgba(1, 1, 1, 0.16);
+    if ([n containsString:@"DraggedTransparentTabFillColor"]) return rgba(1, 1, 1, 0.14);
+    if ([n containsString:@"PickerThumbnailBackgroundColor"]) return rgba(0.22, 0.22, 0.24, 1);
+    if ([n containsString:@"OpaqueBorderColor"]) return rgba(0, 0, 0, 0.45);
+    if ([n containsString:@"BottomBorderColor"] || [n containsString:@"DividerColor"]) return rgba(1, 1, 1, 0.09);
+    return [NSColor colorWithWhite:0.235 alpha:1];
+}
 #define C(name, r, g, b, a) + (NSColor *)name { return rgba(r, g, b, a); }
 C(blackColor, 0, 0, 0, 1) C(whiteColor, 1, 1, 1, 1) C(clearColor, 0, 0, 0, 0) C(redColor, 1, 0, 0, 1) C(greenColor, 0, 1, 0, 1)
 C(blueColor, 0, 0, 1, 1) C(yellowColor, 1, 1, 0, 1) C(orangeColor, 1, 0.5, 0, 1) C(purpleColor, 0.5, 0, 0.5, 1) C(brownColor, 0.6, 0.4, 0.2, 1)
@@ -433,6 +455,50 @@ static BOOL is_text(NSString *t) { return [t isEqualToString:NSPasteboardTypeStr
 - (void)dismissViewController:(NSViewController *)vc { [vc.view.window close]; }
 - (void)dismissController:(id)s { [self.view.window close]; }
 @end
+/* AppKit's tab-view container controller (Safari's BrowserWindowTabViewController subclasses it) */
+@interface NSTabViewController : NSViewController {
+    NSTabView *_tabView; NSInteger _tabStyle, _selectedTabViewItemIndex;
+    NSUInteger _transitionOptions; BOOL _canPropagateSelectedChildViewControllerTitle;
+}
+@property(retain) NSTabView *tabView;
+@property NSInteger tabStyle;
+@property NSUInteger transitionOptions;
+@property BOOL canPropagateSelectedChildViewControllerTitle;
+@property NSInteger selectedTabViewItemIndex;
+- (void)addTabViewItem:(NSTabViewItem *)i;
+- (void)insertTabViewItem:(NSTabViewItem *)i atIndex:(NSInteger)index;
+- (void)removeTabViewItem:(NSTabViewItem *)i;
+@end
+@implementation NSTabViewController
+- (instancetype)init {
+    if ((self = [super init])) {
+        _tabView = [[NSTabView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
+        _selectedTabViewItemIndex = -1;
+    }
+    return self;
+}
+- (void)dealloc { [_tabView release]; [super dealloc]; }
+- (NSView *)view { return _tabView ? _tabView : [super view]; }
+- (NSTabView *)tabView { return _tabView; }
+- (void)setTabView:(NSTabView *)t { [t retain]; [_tabView release]; _tabView = t; }
+- (NSInteger)tabStyle { return _tabStyle; }
+- (void)setTabStyle:(NSInteger)s { _tabStyle = s; }
+- (NSUInteger)transitionOptions { return _transitionOptions; }
+- (void)setTransitionOptions:(NSUInteger)o { _transitionOptions = o; }
+- (BOOL)canPropagateSelectedChildViewControllerTitle { return _canPropagateSelectedChildViewControllerTitle; }
+- (void)setCanPropagateSelectedChildViewControllerTitle:(BOOL)b { _canPropagateSelectedChildViewControllerTitle = b; }
+- (NSInteger)selectedTabViewItemIndex {
+    if (_selectedTabViewItemIndex >= 0) return _selectedTabViewItemIndex;
+    NSUInteger i = [[_tabView tabViewItems] indexOfObject:[_tabView selectedTabViewItem]];
+    return i == NSNotFound ? -1 : (NSInteger)i;
+}
+- (void)setSelectedTabViewItemIndex:(NSInteger)i { _selectedTabViewItemIndex = i; [_tabView selectTabViewItemAtIndex:i]; }
+- (void)addTabViewItem:(NSTabViewItem *)i { [_tabView addTabViewItem:i]; }
+- (void)insertTabViewItem:(NSTabViewItem *)i atIndex:(NSInteger)index { [_tabView addTabViewItem:i]; }
+- (void)removeTabViewItem:(NSTabViewItem *)i { }
+- (NSArray *)tabViewItems { return [_tabView tabViewItems]; }
+- (NSTabViewItem *)tabViewItemAtIndex:(NSInteger)i { NSArray *a = [_tabView tabViewItems]; return i >= 0 && (NSUInteger)i < [a count] ? a[(NSUInteger)i] : nil; }
+@end
 @implementation NSWindowController
 @synthesize window = _window;
 - (instancetype)initWithWindow:(NSWindow *)w { if ((self = [super init])) { self.window = w; _shouldCascadeWindows = YES; } return self; }
@@ -476,7 +542,7 @@ static BOOL is_text(NSString *t) { return [t isEqualToString:NSPasteboardTypeStr
 + (instancetype)constraintWithItem:(id)a attribute:(NSLayoutAttribute)aa relatedBy:(NSLayoutRelation)r toItem:(id)b attribute:(NSLayoutAttribute)ba
     multiplier:(CGFloat)m constant:(CGFloat)c {
     NSLayoutConstraint *k = [[[self alloc] init] autorelease];
-    k->_first = a; k->_second = b; k->_fa = aa; k->_sa = ba; k->_rel = r; k->_mul = m; k.constant = c; k.priority = NSLayoutPriorityRequired;
+    k->_first = [a retain]; k->_second = [b retain]; k->_fa = aa; k->_sa = ba; k->_rel = r; k->_mul = m; k.constant = c; k.priority = NSLayoutPriorityRequired;
     return k;
 }
 /* the visual format language: "H:|-[a]-(>=8)-[b(==a)]-|", "V:|-20@750-[c(44)]" ... */
@@ -588,8 +654,10 @@ static void vfl_connect(NSMutableArray *out, id a, BOOL aSuper, id b, BOOL bSupe
 - (void)_mwSetActiveFlag:(BOOL)a { _active = a; }
 + (void)activateConstraints:(NSArray *)c { for (NSLayoutConstraint *k in c) k.active = YES; }
 + (void)deactivateConstraints:(NSArray *)c { for (NSLayoutConstraint *k in c) k.active = NO; }
-- (void)dealloc { [_identifier release]; [super dealloc]; }
+- (void)dealloc { [_first release]; [_second release]; [_identifier release]; [super dealloc]; }
 - (void)_mwRelayout {
+    if (getenv("SCION_TRACE_LC")) fprintf(stderr, "[relayout] self=%p first=%p(isa=%p) second=%p(isa=%p)\n", self,
+        _first, _first ? *(void **)_first : 0, _second, _second ? *(void **)_second : 0);
     for (id i in @[_first ? _first : [NSNull null], _second ? _second : [NSNull null]])
         if ([i isKindOfClass:[NSView class]]) { [i setNeedsLayout:YES]; [[i superview] setNeedsLayout:YES]; }
 }
@@ -604,7 +672,8 @@ static void vfl_connect(NSMutableArray *out, id a, BOOL aSuper, id b, BOOL bSupe
 - (void)setPriority:(NSLayoutPriority)p { _priority = p; [self _mwRelayout]; }
 @end
 @implementation NSLayoutAnchor { @public id _item; NSLayoutAttribute _attr; }
-+ (instancetype)_mw:(id)item attr:(NSLayoutAttribute)a { NSLayoutAnchor *x = [[[self alloc] init] autorelease]; x->_item = item; x->_attr = a; return x; }
+- (void)dealloc { [_item release]; [super dealloc]; }
++ (instancetype)_mw:(id)item attr:(NSLayoutAttribute)a { NSLayoutAnchor *x = [[[self alloc] init] autorelease]; x->_item = [item retain]; x->_attr = a; return x; }
 - (NSLayoutConstraint *)_mwTo:(NSLayoutAnchor *)a rel:(NSLayoutRelation)r m:(CGFloat)m c:(CGFloat)c {
     return [NSLayoutConstraint constraintWithItem:_item attribute:_attr relatedBy:r toItem:a ? a->_item : nil
                                         attribute:a ? a->_attr : NSLayoutAttributeNotAnAttribute multiplier:m constant:c];
@@ -661,11 +730,34 @@ ANCHORS(NSView)
 - (NSLayoutYAxisAnchor *)lastBaselineAnchor { return [NSLayoutYAxisAnchor _mw:self attr:NSLayoutAttributeLastBaseline]; }
 @end
 @implementation NSView (NSLayoutGuideSupport)
-- (void)addLayoutGuide:(NSLayoutGuide *)g { g.owningView = self; }
-- (void)removeLayoutGuide:(NSLayoutGuide *)g { g.owningView = nil; }
-- (NSArray *)layoutGuides { return @[]; }
-- (NSLayoutGuide *)safeAreaLayoutGuide { NSLayoutGuide *g = [[[NSLayoutGuide alloc] init] autorelease]; g.owningView = self; g->_mwSafeArea = YES; return g; }
-- (NSLayoutGuide *)layoutMarginsGuide { return [self safeAreaLayoutGuide]; }
+/* the view owns its guides (as AppKit does): Safari adds safe-area guides, builds constraints against them, and drops
+ * its own reference - unowned guides were freed and their memory reused while constraints still pointed at them. */
+- (void)addLayoutGuide:(NSLayoutGuide *)g {
+    if (!g) return;
+    g.owningView = self;
+    NSMutableArray *a = objc_getAssociatedObject(self, "mw_layout_guides");
+    if (!a) { a = [NSMutableArray array]; objc_setAssociatedObject(self, "mw_layout_guides", a, OBJC_ASSOCIATION_RETAIN); }
+    if (![a containsObject:g]) [a addObject:g];
+}
+- (void)removeLayoutGuide:(NSLayoutGuide *)g {
+    if (!g) return;
+    NSMutableArray *a = objc_getAssociatedObject(self, "mw_layout_guides");
+    [a removeObjectIdenticalTo:g];
+    if (g.owningView == self) g.owningView = nil;
+}
+- (NSArray *)layoutGuides { NSArray *a = objc_getAssociatedObject(self, "mw_layout_guides"); return a ? [NSArray arrayWithArray:a] : @[]; }
+- (NSLayoutGuide *)_mwCachedGuide:(const char *)key safe:(BOOL)sa {
+    NSLayoutGuide *g = objc_getAssociatedObject(self, key);
+    if (!g) {
+        g = [[NSLayoutGuide alloc] init];
+        g.owningView = self; g->_mwSafeArea = sa;
+        objc_setAssociatedObject(self, key, g, OBJC_ASSOCIATION_RETAIN);
+        [g release];
+    }
+    return g;
+}
+- (NSLayoutGuide *)safeAreaLayoutGuide { return [self _mwCachedGuide:"mw_safe_guide" safe:YES]; }
+- (NSLayoutGuide *)layoutMarginsGuide { return [self _mwCachedGuide:"mw_margins_guide" safe:NO]; }
 @end
 @implementation NSAnimationContext
 + (NSAnimationContext *)currentContext { static NSAnimationContext *c; if (!c) c = [[self alloc] init]; return c; }
@@ -750,11 +842,25 @@ static NSRect center_rect(NSRect b, CGFloat w, CGFloat h) { return NSMakeRect(b.
 - (void)drawFocusRingMaskWithFrame:(NSRect)f inView:(NSView *)v {}
 - (NSRect)focusRingMaskBoundsForFrame:(NSRect)f inView:(NSView *)v { return f; }
 @end
-@implementation NSControl
+@implementation NSControl { NSCell *_cell; }
 + (Class)cellClass { return [NSCell class]; }
 + (void)setCellClass:(Class)c { }
+- (Class)cellClass { return [[self class] cellClass]; }
 - (instancetype)initWithFrame:(NSRect)r { if ((self = [super initWithFrame:r])) { _enabled = YES; _stringValue = @""; } return self; }
 - (void)dealloc { [_stringValue release]; [_attributedStringValue release]; [_objectValue release]; [_font release]; [_formatter release]; [_cell release]; [super dealloc]; }
+/* every NSControl has a cell on macOS; Safari asks for it (accessibility children, cells set from nibs) */
+- (NSCell *)cell {
+    if (!_cell) {
+        Class cc = [[self class] cellClass];
+        if (!cc) cc = [NSCell class];
+        _cell = [[cc alloc] init];
+        [_cell setControlView:self];
+    }
+    return _cell;
+}
+- (void)setCell:(NSCell *)c {
+    [c retain]; [_cell release]; _cell = c; [_cell setControlView:self]; self.needsDisplay = YES;
+}
 - (void)setStringValue:(NSString *)s {
     s = [[s ? s : @"" copy] autorelease];
     if ([s isEqualToString:_stringValue] && [_objectValue isEqual:s]) return;
@@ -792,6 +898,7 @@ SET_VAL(LineBreakMode, _lineBreakMode, NSLineBreakMode)
 @end
 
 @implementation NSButton { NSButtonType _type; }
++ (Class)cellClass { return [NSButtonCell class]; }
 + (instancetype)buttonWithTitle:(NSString *)t target:(id)tg action:(SEL)a {
     NSButton *b = [[[self alloc] initWithFrame:NSZeroRect] autorelease];
     b.title = t; b.target = tg; b.action = a; b.bezelStyle = NSBezelStyleRounded; [b sizeToFit];
@@ -816,6 +923,15 @@ SET_VAL(State, _state, NSControlStateValue)
 SET_VAL(Bordered, _bordered, BOOL)
 SET_VAL(Transparent, _transparent, BOOL)
 SET_VAL(ImagePosition, _imagePosition, NSInteger)
+/* private AppKit button knobs Safari sets (corner radius, focus ring...): accepted and ignored */
+static void mw_button_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_button_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 - (NSString *)stringValue { return [NSString stringWithFormat:@"%ld", (long)_state]; }
 - (NSInteger)integerValue { return _state; }
 - (int)intValue { return (int)_state; }
@@ -843,11 +959,13 @@ SET_VAL(ImagePosition, _imagePosition, NSInteger)
 }
 - (BOOL)_mwCheck { return _type == NSButtonTypeSwitch || _type == NSButtonTypeRadio; }
 - (NSSize)intrinsicContentSize {
-    NSSize t = [_title length] ? text_size(_title, cfont(self)) : NSZeroSize;
+    BOOL imgOnly = _imagePosition == NSImageOnly;
+    BOOL hasImg = _image && _imagePosition != NSNoImage;
+    NSSize t = [_title length] && !imgOnly ? text_size(_title, cfont(self)) : NSZeroSize;
     if ([self _mwCheck]) return NSMakeSize(ceil(t.width) + 22, 18);
-    CGFloat iw = _image ? fmax(_image.size.width, 16) : 0, gap = iw > 0 && t.width > 0 ? 4 : 0;
+    CGFloat iw = hasImg ? fmax(_image.size.width, 16) : 0, gap = iw > 0 && t.width > 0 ? 4 : 0;
     CGFloat h = self.controlSize == NSControlSizeSmall ? 19 : self.controlSize == NSControlSizeMini ? 16 : 21;
-    if (!_bordered && _image && !t.width) return NSMakeSize(iw + 4, fmax(_image.size.height, 16) + 4);
+    if (!_bordered && hasImg && !t.width) return NSMakeSize(iw + 4, fmax(_image.size.height, 16) + 4);
     return NSMakeSize(ceil(iw + gap + t.width) + (t.width > 0 ? 24 : 10), h);
 }
 - (void)drawRect:(NSRect)r {
@@ -921,13 +1039,27 @@ SET_VAL(ImagePosition, _imagePosition, NSInteger)
     return f;
 }
 - (instancetype)initWithFrame:(NSRect)r { if ((self = [super initWithFrame:r])) { _editable = YES; _selectable = YES; _bezeled = YES; } return self; }
-- (void)dealloc { [_placeholderString release]; [_placeholderAttributedString release]; [_textColor release]; [_backgroundColor release]; [super dealloc]; }
+- (void)dealloc { [_placeholderString release]; [_textColor release]; [_backgroundColor release]; [super dealloc]; }
 SET_OBJ(TextColor, _textColor, NSColor *)
 SET_OBJ(BackgroundColor, _backgroundColor, NSColor *)
 SET_VAL(DrawsBackground, _drawsBackground, BOOL)
 SET_VAL(Bezeled, _bezeled, BOOL)
 SET_VAL(Bordered, _bordered, BOOL)
+- (NSInteger)bezelStyle { return [objc_getAssociatedObject(self, @selector(bezelStyle)) integerValue]; }
+- (void)setBezelStyle:(NSInteger)s { objc_setAssociatedObject(self, @selector(bezelStyle), @(s), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+- (NSText *)currentEditor { return nil; }
 - (void)setPlaceholderString:(NSString *)s { [_placeholderString release]; _placeholderString = [s copy]; self.needsDisplay = YES; }
+- (NSAttributedString *)placeholderAttributedString { return objc_getAssociatedObject(self, "mw_tf_aph"); }
+- (void)setPlaceholderAttributedString:(NSAttributedString *)s { objc_setAssociatedObject(self, "mw_tf_aph", s, OBJC_ASSOCIATION_COPY_NONATOMIC); self.needsDisplay = YES; }
+/* private AppKit text-field knobs Safari sets (autofill flags, focus rings...): accepted and ignored */
+static void mw_textfield_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_textfield_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 - (void)_mwSetWraps:(BOOL)w { _mwWraps = w; }
 - (BOOL)_mwWrapping { return _mwWraps || (_maximumNumberOfLines != 1 && _preferredMaxLayoutWidth > 0); }
 - (NSSize)intrinsicContentSize {
@@ -973,7 +1105,8 @@ SET_VAL(Bordered, _bordered, BOOL)
     NSFont *f = cfont(self);
     NSColor *c = _textColor ? _textColor : field ? [NSColor textColor] : [NSColor labelColor];
     if (!en) c = [c colorWithAlphaComponent:c.alphaComponent * 0.35];
-    if (![s length] && [_placeholderString length]) { s = _placeholderString; c = [NSColor placeholderTextColor]; }
+    if (getenv("SCION_TF_DUMP") && [_placeholderString length]) fprintf(stderr, "[tf] draw %s f=(%.0f,%.0f %.0fx%.0f) ph=%s val=%s en=%d first=%d\n", class_getName(object_getClass(self)), (double)b.origin.x, (double)b.origin.y, (double)b.size.width, (double)b.size.height, [_placeholderString UTF8String], [s UTF8String] ?: "", (int)en, (int)(self.window.firstResponder == self));
+    if (![s length] && [_placeholderString length]) { s = _placeholderString; c = [NSColor colorWithWhite:1 alpha:0.55]; }
     BOOL wrap = [self _mwWrapping] && !field;
     NSRect t = field ? NSInsetRect(b, 4, 1) : NSInsetRect(b, 2, 0);
     mw_draw_text_in(s, t, f, c, self.alignment, wrap ? self.lineBreakMode : (self.lineBreakMode == NSLineBreakByWordWrapping ? NSLineBreakByClipping : self.lineBreakMode),
@@ -1044,6 +1177,15 @@ SET_OBJ(SelectedSegmentBezelColor, _selectedSegmentBezelColor, NSColor *)
 - (NSImage *)imageForSegment:(NSInteger)s { id i = s >= 0 && s < _segmentCount ? _images[(NSUInteger)s] : nil; return i == [NSNull null] ? nil : i; }
 - (void)setToolTip:(NSString *)t forSegment:(NSInteger)s { }
 - (void)setTag:(NSInteger)t forSegment:(NSInteger)s { if (s >= 0 && s < _segmentCount) _tags[(NSUInteger)s] = @(t); }
+/* per-segment accessibility and other private two-argument knobs: accepted and ignored */
+static void mw_segment_setter(id self, SEL _cmd, id v, NSInteger s) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 15 && !strncmp(n, "set", 3) && !strcmp(n + l - 12, ":forSegment:")) {
+        class_addMethod(self, sel, (IMP)mw_segment_setter, "v@:@q"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 - (NSInteger)tagForSegment:(NSInteger)s { return s >= 0 && s < _segmentCount ? [_tags[(NSUInteger)s] integerValue] : 0; }
 - (BOOL)selectSegmentWithTag:(NSInteger)t { for (NSInteger i = 0; i < _segmentCount; i++) if ([self tagForSegment:i] == t) { self.selectedSegment = i; return YES; } return NO; }
 - (void)setMenu:(NSMenu *)m forSegment:(NSInteger)s { }
@@ -1097,6 +1239,15 @@ SET_OBJ(SelectedSegmentBezelColor, _selectedSegmentBezelColor, NSColor *)
     NSRect b = self.bounds;
     CGFloat h = fmin(b.size.height, [self intrinsicContentSize].height), w[_segmentCount > 0 ? _segmentCount : 1];
     NSRect track = center_rect(b, b.size.width, h);
+    if (getenv("SCION_SEG_DUMP") && _segmentCount > 1) {
+        for (NSInteger i = 0; i < _segmentCount; i++) {
+            NSImage *img = [self imageForSegment:i];
+            char db[256]; int dn = snprintf(db, sizeof db, "[seg] %s #%ld label=%s img=%s sym=%s w=%.0f\n", class_getName(object_getClass(self)), (long)i,
+                [_labels[(NSUInteger)i] UTF8String] ?: "", img ? class_getName(object_getClass(img)) : "nil",
+                ([img respondsToSelector:@selector(_mwSymbol)] && [(id)img _mwSymbol]) ? [[(id)img _mwSymbol] UTF8String] : "", (double)[self widthForSegment:i]);
+            write(2, db, (size_t)dn);
+        }
+    }
     mw_fill_round(track, 6, W(0.1));
     [self _mwWidths:w];
     NSFont *f = cfont(self);
@@ -1210,6 +1361,7 @@ SET_OBJ(TrackFillColor, _trackFillColor, NSColor *)
 }
 @end
 
+NSString *const NSPopUpButtonWillPopUpNotification = @"NSPopUpButtonWillPopUpNotification";
 @implementation NSPopUpButton
 - (instancetype)initWithFrame:(NSRect)r pullsDown:(BOOL)f { if ((self = [super initWithFrame:r])) { _pullsDown = f; _autoenablesItems = YES; _menu = [[NSMenu alloc] init]; objc_setAssociatedObject(self, "mw_sel", @(-1), 1); } return self; }
 - (instancetype)initWithFrame:(NSRect)r { return [self initWithFrame:r pullsDown:NO]; }
@@ -1346,6 +1498,17 @@ SET_VAL(Style, _style, NSProgressIndicatorStyle)
 SET_OBJ(Image, _image, NSImage *)
 SET_OBJ(ContentTintColor, _contentTintColor, NSColor *)
 SET_VAL(ImageScaling, _imageScaling, NSImageScaling)
+- (CGFloat)_cornerRadius { return [objc_getAssociatedObject(self, @selector(_cornerRadius)) doubleValue]; }
+- (void)_setCornerRadius:(CGFloat)r { objc_setAssociatedObject(self, @selector(_cornerRadius), @(r), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+/* private AppKit image-view knobs Safari sets: accepted and ignored */
+static void mw_imageview_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_imageview_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 - (NSSize)intrinsicContentSize { return _image ? _image.size : NSMakeSize(-1, -1); }
 - (void)mouseDown:(NSEvent *)e { }
 - (void)mouseUp:(NSEvent *)e { }
@@ -1383,10 +1546,26 @@ SET_VAL(Transparent, _transparent, BOOL)
     } else { mw_fill_round(b, 5, W(0.04)); mw_stroke_round(b, 5, 1, W(0.1)); }
 }
 @end
-@implementation NSVisualEffectView
+@implementation NSVisualEffectView {
+    NSInteger _material, _blendingMode, _state; BOOL _emphasized, _clear;
+}
 - (void)dealloc { [_maskImage release]; [super dealloc]; }
 /* no blur behind windows: a translucent dark material */
 - (void)drawRect:(NSRect)r { mw_fill_round(self.bounds, self.layer ? self.layer.cornerRadius : 0, [NSColor colorWithWhite:0.14 alpha:0.94]); }
+- (NSInteger)material { return _material; } - (void)setMaterial:(NSInteger)m { _material = m; }
+- (NSInteger)blendingMode { return _blendingMode; } - (void)setBlendingMode:(NSInteger)b { _blendingMode = b; }
+- (NSInteger)state { return _state; } - (void)setState:(NSInteger)s { _state = s; }
+- (BOOL)isEmphasized { return _emphasized; } - (void)setEmphasized:(BOOL)e { _emphasized = e; }
+- (BOOL)_isClear { return _clear; } - (void)_setClear:(BOOL)c { _clear = c; }
+/* the remaining material/blending options (and private flags): accepted and ignored, the drawing is fixed */
+static void mw_vev_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_vev_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 @end
 @implementation NSClipView
 - (void)dealloc { [_documentView release]; [_backgroundColor release]; [super dealloc]; }
@@ -1418,7 +1597,7 @@ static void mw_text_option_set(id self, SEL _cmd, void *v) { }
 /* the many text options apps set (spelling, substitutions, link detection...): accepted and ignored */
 + (BOOL)resolveInstanceMethod:(SEL)sel {
     const char *n = sel_getName(sel); size_t l = strlen(n);
-    if (l > 4 && !strncmp(n, "set", 3) && strchr(n, ':') == n + l - 1) {
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
         class_addMethod(self, sel, (IMP)mw_text_option_set, "v@:@"); return YES;
     }
     return [super resolveInstanceMethod:sel];
@@ -1870,11 +2049,158 @@ static NSGridCellPlacement place(NSGridCellPlacement cell, NSGridCellPlacement l
     }
 }
 @end
-@implementation NSSplitView @end
+@implementation NSSplitView
+/* the arranged subviews are all subviews until the app hides some from arrangement (arrangesAllSubviews) */
+- (NSArray<NSView *> *)arrangedSubviews { return [self subviews]; }
+- (CGFloat)dividerThickness { return 1; }
+/* split views place their arranged subviews themselves (Auto Layout does not): visible ones share the space along the
+ * split axis, divided by the divider thickness; the content keeps its size otherwise */
+- (void)adjustSubviews {
+    NSRect b = self.bounds;
+    BOOL vertical = self.isVertical;
+    NSMutableArray *vis = [NSMutableArray array];
+    for (NSView *v in [self arrangedSubviews]) if (!v.isHidden) [vis addObject:v];
+    if (![vis count]) return;
+    CGFloat div = [self dividerThickness];
+    CGFloat avail = (vertical ? b.size.width : b.size.height) - div * (CGFloat)([vis count] - 1);
+    if (avail < 0) avail = 0;
+    CGFloat sum = 0;
+    for (NSView *v in vis) sum += vertical ? v.frame.size.width : v.frame.size.height;
+    CGFloat pos = vertical ? b.origin.x : b.origin.y;
+    for (NSUInteger i = 0; i < [vis count]; i++) {
+        NSView *v = vis[i];
+        CGFloat cur = vertical ? v.frame.size.width : v.frame.size.height;
+        CGFloat len = (sum > 0 && i + 1 < [vis count]) ? avail * cur / sum : avail - (pos - (vertical ? b.origin.x : b.origin.y));
+        if (len < 0) len = 0;
+        NSRect f = vertical ? NSMakeRect(pos, b.origin.y, len, b.size.height) : NSMakeRect(b.origin.x, pos, b.size.width, len);
+        v.frame = f;
+        pos += len + div;
+    }
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old { [self adjustSubviews]; }
+- (void)layout { [self adjustSubviews]; }
+- (void)didAddSubview:(NSView *)v { [self adjustSubviews]; }
+@end
+/* AppKit's split-view controller and items (Safari's BrowserWindowContentSplitViewController subclasses it) */
+@interface NSSplitViewItem : NSObject {
+    NSViewController *_viewController; CGFloat _minimumThickness, _maximumThickness, _preferredThicknessFraction;
+    BOOL _canCollapse, _collapsed; NSLayoutPriority _holdingPriority; NSInteger _behavior;
+}
++ (instancetype)splitViewItemWithViewController:(NSViewController *)vc;
++ (instancetype)sidebarWithViewController:(NSViewController *)vc;
++ (instancetype)contentListWithViewController:(NSViewController *)vc;
+@property(readonly, retain) NSViewController *viewController;
+@property CGFloat minimumThickness, maximumThickness, preferredThicknessFraction;
+@property(getter=isCollapsed) BOOL collapsed;
+@property BOOL canCollapse;
+@property NSLayoutPriority holdingPriority;
+@property NSInteger behavior;
+@property NSInteger collapseBehavior;
+@property BOOL springLoaded;
+@property CGFloat automaticMaximumThickness;
+@property BOOL allowsFullHeightLayout;
+@end
+@implementation NSSplitViewItem
++ (instancetype)splitViewItemWithViewController:(NSViewController *)vc {
+    NSSplitViewItem *i = [[[self alloc] init] autorelease]; i->_viewController = [vc retain]; return i;
+}
++ (instancetype)sidebarWithViewController:(NSViewController *)vc { NSSplitViewItem *i = [self splitViewItemWithViewController:vc]; i->_behavior = 1; i->_canCollapse = YES; return i; }
++ (instancetype)contentListWithViewController:(NSViewController *)vc { NSSplitViewItem *i = [self splitViewItemWithViewController:vc]; i->_behavior = 2; return i; }
+- (void)dealloc { [_viewController release]; [super dealloc]; }
+- (NSViewController *)viewController { return _viewController; }
+- (CGFloat)minimumThickness { return _minimumThickness; }
+- (void)setMinimumThickness:(CGFloat)t { _minimumThickness = t; }
+- (CGFloat)maximumThickness { return _maximumThickness; }
+- (void)setMaximumThickness:(CGFloat)t { _maximumThickness = t; }
+- (CGFloat)preferredThicknessFraction { return _preferredThicknessFraction; }
+- (void)setPreferredThicknessFraction:(CGFloat)f { _preferredThicknessFraction = f; }
+- (BOOL)isCollapsed { return _collapsed; }
+- (void)setCollapsed:(BOOL)c { _collapsed = c; [_viewController.view setHidden:c]; }
+- (BOOL)canCollapse { return _canCollapse; }
+- (void)setCanCollapse:(BOOL)c { _canCollapse = c; }
+- (NSLayoutPriority)holdingPriority { return _holdingPriority; }
+- (void)setHoldingPriority:(NSLayoutPriority)p { _holdingPriority = p; }
+- (NSInteger)behavior { return _behavior; }
+- (void)setBehavior:(NSInteger)b { _behavior = b; }
+/* private AppKit knobs Safari sets on split view items (vibrancy, separators...): accepted and ignored */
+static void mw_splititem_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_splititem_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+@interface NSSplitViewController : NSViewController { NSSplitView *_splitView; NSMutableArray *_splitViewItems; }
+@property(retain) NSSplitView *splitView;
+@property(copy) NSArray *splitViewItems;
+- (void)addSplitViewItem:(NSSplitViewItem *)item;
+- (void)insertSplitViewItem:(NSSplitViewItem *)item atIndex:(NSInteger)index;
+- (void)removeSplitViewItem:(NSSplitViewItem *)item;
+- (NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)vc;
+- (void)toggleSidebar:(id)sender;
+@end
+@implementation NSSplitViewController
+- (instancetype)init {
+    if ((self = [super init])) {
+        _splitView = [[NSSplitView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
+        _splitViewItems = [[NSMutableArray alloc] init];
+    }
+    return self;
+}
+- (void)dealloc { [_splitView release]; [_splitViewItems release]; [super dealloc]; }
+- (NSView *)view { return _splitView ? _splitView : [super view]; }
+- (NSSplitView *)splitView { return _splitView; }
+- (void)setSplitView:(NSSplitView *)v { [v retain]; [_splitView release]; _splitView = v; }
+- (NSArray *)splitViewItems { return [[_splitViewItems copy] autorelease]; }
+- (void)setSplitViewItems:(NSArray *)a { for (NSSplitViewItem *i in [_splitViewItems copy]) [self removeSplitViewItem:i]; for (NSSplitViewItem *i in a) [self addSplitViewItem:i]; }
+- (void)addSplitViewItem:(NSSplitViewItem *)item {
+    NSViewController *vc = item.viewController;
+    [_splitViewItems addObject:item];
+    if (vc) { [self addChildViewController:vc]; [_splitView addSubview:vc.view]; }
+}
+- (void)insertSplitViewItem:(NSSplitViewItem *)item atIndex:(NSInteger)index {
+    if (index < 0 || index > (NSInteger)[_splitViewItems count]) { [self addSplitViewItem:item]; return; }
+    NSViewController *vc = item.viewController;
+    [_splitViewItems insertObject:item atIndex:(NSUInteger)index];
+    if (vc) { [self addChildViewController:vc]; [_splitView addSubview:vc.view]; }
+}
+- (void)removeSplitViewItem:(NSSplitViewItem *)item {
+    NSViewController *vc = [item.viewController retain];
+    [vc.view removeFromSuperview]; [self removeChildViewController:vc];
+    [_splitViewItems removeObjectIdenticalTo:item];
+    [vc release];
+}
+- (NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)vc {
+    for (NSSplitViewItem *i in _splitViewItems) if (i.viewController == vc) return i;
+    return nil;
+}
+- (void)toggleSidebar:(id)sender { for (NSSplitViewItem *i in _splitViewItems) if (i.behavior == 1) { i.collapsed = !i.collapsed; break; } }
+/* private: the minimum sidebar width AppKit uses for inline sidebars */
+- (CGFloat)minimumThicknessForInlineSidebars { return [objc_getAssociatedObject(self, @selector(minimumThicknessForInlineSidebars)) doubleValue]; }
+- (void)setMinimumThicknessForInlineSidebars:(CGFloat)t { objc_setAssociatedObject(self, @selector(minimumThicknessForInlineSidebars), @(t), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+@end
 @implementation NSTabViewItem
 - (instancetype)initWithIdentifier:(id)i { if ((self = [super init])) self.identifier = i; return self; }
 + (instancetype)tabViewItemWithViewController:(NSViewController *)vc { NSTabViewItem *t = [[[self alloc] initWithIdentifier:nil] autorelease]; t.view = vc.view; t.label = vc.title; return t; }
 - (void)dealloc { [_label release]; [_view release]; [_identifier release]; [super dealloc]; }
+- (NSImage *)image { return objc_getAssociatedObject(self, @selector(image)); }
+- (void)setImage:(NSImage *)i { objc_setAssociatedObject(self, @selector(image), i, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+- (NSViewController *)viewController { return objc_getAssociatedObject(self, @selector(viewController)); }
+- (void)setViewController:(NSViewController *)vc {
+    objc_setAssociatedObject(self, @selector(viewController), vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (vc) { self.view = vc.view; self.label = vc.title; }
+}
+/* other private tab-item knobs (colors, flags...): accepted and ignored */
+static void mw_tabitem_setter(id self, SEL _cmd, id v) { }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel_getName(sel); size_t l = strlen(n);
+    if (l > 4 && (!strncmp(n, "set", 3) || !strncmp(n, "_set", 4)) && strchr(n, ':') == n + l - 1) {
+        class_addMethod(self, sel, (IMP)mw_tabitem_setter, "v@:@"); return YES;
+    }
+    return [super resolveInstanceMethod:sel];
+}
 @end
 @implementation NSTabView { NSMutableArray *_items; NSInteger _sel; }
 - (void)dealloc { [_items release]; [super dealloc]; }
@@ -1888,3 +2214,26 @@ static NSGridCellPlacement place(NSGridCellPlacement cell, NSGridCellPlacement l
 - (NSArray *)tabViewItems { return _items ? [[_items copy] autorelease] : @[]; }
 - (NSTabViewItem *)selectedTabViewItem { return _sel >= 0 && _sel < (NSInteger)[_items count] ? _items[(NSUInteger)_sel] : nil; }
 @end
+
+/* ======================================================================= collection views */
+/* Safari subclasses NSCollectionView; the class must exist or the subclass has a nil superclass
+ * and does not inherit even +alloc. The item/layout classes are imported the same way. */
+@interface NSCollectionView : NSView { id _mwDataSource; id _mwDelegate; } - (void)setDataSource:(id)d; - (id)dataSource; - (void)setDelegate:(id)d; - (id)delegate; @end
+@implementation NSCollectionView
+- (void)setDataSource:(id)d { _mwDataSource = d; }
+- (id)dataSource { return _mwDataSource; }
+- (void)setDelegate:(id)d { _mwDelegate = d; }
+- (id)delegate { return _mwDelegate; }
+@end
+@interface NSCollectionViewItem : NSViewController @end
+@implementation NSCollectionViewItem @end
+@interface NSCollectionViewLayout : NSObject @end
+@implementation NSCollectionViewLayout @end
+@interface NSCollectionViewFlowLayout : NSCollectionViewLayout @end
+@implementation NSCollectionViewFlowLayout @end
+@interface NSCollectionViewCompositionalLayout : NSCollectionViewLayout @end
+@implementation NSCollectionViewCompositionalLayout @end
+@interface NSCollectionViewCompositionalLayoutConfiguration : NSObject @end
+@implementation NSCollectionViewCompositionalLayoutConfiguration @end
+@interface NSCollectionViewDiffableDataSource : NSObject @end
+@implementation NSCollectionViewDiffableDataSource @end

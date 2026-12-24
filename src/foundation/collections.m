@@ -42,10 +42,13 @@ static void range_check(NSUInteger i, NSUInteger n, const char *what) {
 }
 - (instancetype)init { return [self initWithObjects:0 count:0]; }
 - (instancetype)initWithObjects:(const id [])objs count:(NSUInteger)n {
-    _cap = n ? n : 4; _o = malloc(_cap * sizeof(id)); _n = n;
+    _cap = n ? n : 4; _o = malloc(_cap * sizeof(id)); _n = 0;
     for (NSUInteger i = 0; i < n; i++) {
-        if (!objs[i]) { char b[96]; snprintf(b, sizeof b, "*** -[NSArray initWithObjects:count:]: attempt to insert nil object from objects[%lu]", (unsigned long)i); mw_raise("NSInvalidArgumentException", b); }
-        _o[i] = [objs[i] retain];
+        if (!objs[i]) {
+            if (!getenv("SCION_TOLERANT")) { char b[96]; snprintf(b, sizeof b, "*** -[NSArray initWithObjects:count:]: attempt to insert nil object from objects[%lu]", (unsigned long)i); mw_raise("NSInvalidArgumentException", b); }
+            continue;
+        }
+        _o[_n++] = [objs[i] retain];
     }
     return self;
 }
@@ -265,7 +268,10 @@ static void hfree(struct htab *t) { for (NSUInteger i = 0; i < t->cap; i++) if (
 - (instancetype)init { return self; }
 - (instancetype)initWithObjects:(const id [])o forKeys:(const id [])k count:(NSUInteger)n {
     for (NSUInteger i = 0; i < n; i++) {
-        if (!o[i] || !k[i]) { char b[192]; snprintf(b, sizeof b, "*** -[NSDictionary initWithObjects:forKeys:count:]: attempt to insert nil %s from %s[%lu] (key=%p object=%p)", o[i] ? "key" : "object", o[i] ? "keys" : "objects", (unsigned long)i, (void *)k[i], (void *)o[i]); mw_raise("NSInvalidArgumentException", b); }
+        if (!o[i] || !k[i]) {
+            if (!getenv("SCION_TOLERANT")) { char b[192]; snprintf(b, sizeof b, "*** -[NSDictionary initWithObjects:forKeys:count:]: attempt to insert nil %s from %s[%lu] (key=%p object=%p)", o[i] ? "key" : "object", o[i] ? "keys" : "objects", (unsigned long)i, (void *)k[i], (void *)o[i]); mw_raise("NSInvalidArgumentException", b); }
+            continue;
+        }
         hput(&_t, [k[i] copyWithZone:0], [o[i] retain]);
     }
     return self;
@@ -338,7 +344,14 @@ static void hfree(struct htab *t) { for (NSUInteger i = 0; i < t->cap; i++) if (
 - (instancetype)initWithCapacity:(NSUInteger)n { return [self init]; }
 - (void)setObject:(id)o forKey:(id)k {
     if (!k) mw_raise("NSInvalidArgumentException", "*** -[NSMutableDictionary setObject:forKey:]: key cannot be nil");
-    if (!o) mw_raise("NSInvalidArgumentException", "*** -[NSMutableDictionary setObject:forKey:]: object cannot be nil");
+    if (!o) {
+        if (getenv("SCION_PROTO_DEBUG")) {   /* diagnostic: who stores a nil value */
+            char b[288]; int n = snprintf(b, sizeof b, "scion: setObject:nil forKey:%p (%s) dict=%p from %p\n", k,
+                                          k ? [(NSString *)k UTF8String] : "", self, __builtin_return_address(0));
+            if (n > 0) write(2, b, (size_t)n);
+        }
+        mw_raise("NSInvalidArgumentException", "*** -[NSMutableDictionary setObject:forKey:]: object cannot be nil");
+    }
     hput(&_t, [k copyWithZone:0], [o retain]); _mut++;
 }
 - (void)setObject:(id)o forKeyedSubscript:(id)k { if (o) [self setObject:o forKey:k]; else [self removeObjectForKey:k]; }
@@ -649,6 +662,12 @@ BOOL mw_number_is_real(NSNumber *n) { char t = [n _mwType]; return t == 'd' || t
 - (void)addObject:(id)o { if (![_a containsObject:o]) [_a addObject:o]; }
 - (void)addObjectsFromArray:(NSArray *)a { for (id o in a) [self addObject:o]; }
 - (void)insertObject:(id)o atIndex:(NSUInteger)i { if (![_a containsObject:o]) [_a insertObject:o atIndex:i]; }
+- (void)insertObjects:(NSArray *)objects atIndexes:(NSIndexSet *)indexes {
+    if ([objects count] != [indexes count]) [NSException raise:NSInvalidArgumentException format:@"*** -[NSMutableOrderedSet insertObjects:atIndexes:]: count of array (%lu) differs from count of index set (%lu)", (unsigned long)[objects count], (unsigned long)[indexes count]];
+    NSUInteger i = 0;
+    for (NSUInteger idx = [indexes firstIndex]; idx != NSNotFound; idx = [indexes indexGreaterThanIndex:idx]) [self insertObject:[objects objectAtIndex:i++] atIndex:idx];
+}
+- (void)removeObjectsAtIndexes:(NSIndexSet *)indexes { for (NSUInteger idx = [indexes lastIndex]; idx != NSNotFound; idx = [indexes indexLessThanIndex:idx]) [self removeObjectAtIndex:idx]; }
 - (void)removeObject:(id)o { [_a removeObject:o]; }
 - (void)removeObjectAtIndex:(NSUInteger)i { [_a removeObjectAtIndex:i]; }
 - (void)removeAllObjects { [_a removeAllObjects]; }

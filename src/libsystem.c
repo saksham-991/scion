@@ -770,6 +770,13 @@ int thread_get_state(uint32_t th, int flavor, uint32_t *st, uint32_t *count) {
 }
 int thread_set_state(uint32_t th, int flavor, uint32_t *st, uint32_t count) { return thctl(th, D_THREAD_SET_STATE, flavor, st); }
 int proc_regionfilename() { return 0; }
+/* gethostuuid: a stable machine identifier; there is no hardware UUID here, so a fixed one */
+int gethostuuid(unsigned char *id, const struct timespec *wait) {
+    (void)wait;
+    static const unsigned char u[16] = {'s','c','i','o','n','-','h','o','s','t','-','u','u','i','d', 1};
+    for (int i = 0; i < 16; i++) id[i] = u[i];
+    return 0;
+}
 int notify_is_valid_token(int t) { return 0; }
 void *xpc_date_create_from_current(void) { return 0; }
 
@@ -806,19 +813,23 @@ void *CRCopyCrashHistory(void) { return 0; }
 int TECGetWebTextEncodings(unsigned selector, uint32_t *out) { (void)selector; if (out) *out = 0; return 0; }
 int os_variant_has_internal_diagnostics(const char *s) { return 0; }
 int os_variant_is_darwinos(const char *s) { return 0; }
-/* SoftLinking helpers: try each candidate path in order, reporting the loaded handle through both
- * the return value and *outHandle (Apple's WBSPrimaryAppleAccountObserver checks both). */
+int os_variant_is_basesystem(const char *s) { return 0; }
+/* SoftLinking helpers: try each candidate path in order; on failure *errorMessage gets a malloc'd
+ * message the caller frees (on success it is NULL), matching Apple's _sl_dlopen ABI. */
 void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 char *dlerror(void);
-void *_sl_dlopen(const char * const *paths, void **outHandle) {
-    void *h = 0;
+char *strdup(const char *);
+void *_sl_dlopen(const char * const *paths, char **errorMessage) {
+    if (errorMessage) *errorMessage = 0;
+    const char *failure = "no candidate paths";
     if (paths) for (int i = 0; paths[i]; i++) {
-        h = dlopen(paths[i], 1 /* RTLD_LAZY */);
-        if (h) break;
+        void *h = dlopen(paths[i], 1 /* RTLD_LAZY */);
+        if (h) return h;
+        const char *r = dlerror(); if (r) failure = r;
     }
-    if (outHandle) *outHandle = h;
-    return h;
+    if (errorMessage) *errorMessage = strdup(failure);
+    return 0;
 }
 void *_sl_dlsym(void *handle, const char *symbol) { return dlsym(handle, symbol); }
 const char *_sl_dlerror(void) { return dlerror(); }
@@ -827,6 +838,13 @@ int SecItemCopyMatching(void *query, void **result) { if (result) *result = 0; r
 int SecItemAdd(void *attrs, void **result) { if (result) *result = 0; return -25300; }
 int SecItemUpdate(void *query, void *attrs) { return -25300; }
 int SecItemDelete(void *query) { return -25300; }
+int SecKeychainAddCallback(void *callback, uint32_t events, void *userCtx) { (void)callback; (void)events; (void)userCtx; return 0; }
+int SecKeychainRemoveCallback(void *callback) { (void)callback; return 0; }
+int SecKeychainGetPath(const char *name, uint32_t *len, char *path) { (void)name; if (len) *len = 0; return 0; }
+int SecKeychainCopyDefault(void **kc) { if (kc) *kc = 0; return 0; }
+int SecKeychainOpen(const char *path, void **kc) { (void)path; if (kc) *kc = 0; return 0; }
+int SecKeychainFindGenericPassword(void *kc, uint32_t sl, const char *svc, uint32_t al, const char *acct,
+    uint32_t *len, void **data, void **item) { (void)kc; (void)svc; (void)acct; if (len) *len = 0; if (data) *data = 0; if (item) *item = 0; return -25300; }
 STUB(SecTrustCopyCertificateChain) STUB(SecTrustCreateWithCertificates) STUB(SecTrustEvaluateWithError)
 STUB(SecTrustSetVerifyDate) STUB(SecTaskCreateFromSelf) STUB(SecTaskCreateWithAuditToken)
 STUB(SecTaskCopyValueForEntitlement) STUB(SecTaskCopySigningIdentifier)
@@ -860,12 +878,7 @@ int CFRunLoopTimerDoesRepeat(void *tm) { return tm && ((struct mw_rlobj *)tm)->r
 int CFRunLoopTimerIsValid(void *tm) { return tm && ((struct mw_rlobj *)tm)->valid; }
 void CFRunLoopTimerInvalidate(void *tm) { if (tm) ((struct mw_rlobj *)tm)->valid = 0; }
 double CFRunLoopGetNextTimerFireDate(void *rl, void *mode) { return 0; }
-void *CFRunLoopObserverCreate(void *alloc, unsigned long activities, int repeats, long order,
-                             void (*callout)(void *, void *), const uintptr_t *ctx) {
-    struct mw_rlobj *o = calloc(1, sizeof *o);
-    if (o) { o->info = ctx ? ctx[1] : 0; o->callout = callout; }
-    return o;
-}
+/* CFRunLoopObserverCreate lives in Foundation's runloop.m, where observers are real objects */
 void __CFRunLoopSetOptionsReason(int reason, void *msg) { }
 int CFRunLoopRunSpecific(void *rl, void *mode, double seconds, int returnAfterSourceHandled) {
     struct timespec ts = { 0, (long)((seconds < 0 || seconds > 0.05 ? 0.05 : seconds) * 1e9) };
@@ -1481,6 +1494,16 @@ uint64_t os_signpost_id_make_with_pointer(void *log, const void *p) { return ~0u
 void _os_signpost_emit_with_name_impl(void *dso, void *log, uint32_t type, uint64_t spid, const char *name, const char *fmt, ...) {}
 void _os_signpost_emit_with_no_timestamps_impl(void *dso, void *log, uint32_t type, uint64_t spid, const char *name, const char *fmt, ...) {}
 void _os_activity_initiate(void *activity, const char *desc, uint32_t flags, void *block) { call_block(block); }
+void *_os_activity_create(void *parent, const char *desc, void *scope, uint64_t flags) {
+    static char activity_tag; return &activity_tag;
+}
+void os_activity_activate(void *activity) { }
+void os_activity_scope(void *activity) { }
+void os_activity_scope_enter(void *activity, void *state) { }
+void os_activity_scope_leave(void *state) { }
+void msgtracer_vlog_with_keys(void *a, void *b, uint64_t c, const char *fmt, ...) { (void)a; (void)b; (void)c; (void)fmt; }
+void msgtracer_log_with_keys(void *a, void *b, uint64_t c, const char *fmt, ...) { (void)a; (void)b; (void)c; (void)fmt; }
+int msgtracer_config_uint64(void *a, void *b, uint64_t *c) { (void)a; (void)b; if (c) *c = 0; return 0; }
 void os_activity_apply(void *activity, void *block) { call_block(block); }
 void *os_transaction_create(const char *desc) { return 0; }
 int os_variant_has_internal_ui(const char *s) { return 0; }
@@ -2128,3 +2151,8 @@ const unsigned char in6addr_any[16] = {0};
 const unsigned char in6addr_loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 /* FD_SET and friends check the descriptor first */
 int __darwin_check_fd_set_overflow(int fd, const void *set, int unlimited) { return fd >= 0 && (unlimited || fd < 1024); }
+/* libSystem data constants Safari loads through double-deref binds (real values from sandbox.h) */
+const char *const APP_SANDBOX_READ = "com.apple.app-sandbox.read";
+const char *const APP_SANDBOX_READ_WRITE = "com.apple.app-sandbox.read-write";
+const char *const SANDBOX_CHECK_NO_REPORT = "no-report";
+const char *const SANDBOX_EXTENSION_USER_INTENT = "com.apple.sandbox.extension.user-intent";

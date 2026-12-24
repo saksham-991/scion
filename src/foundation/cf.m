@@ -8,6 +8,9 @@
 
 NSStringEncoding ns_encoding(CFStringEncoding e); /* swift.m */
 const CFAllocatorRef kCFAllocatorDefault = 0;
+/* no GC here: CFMakeCollectable is a no-op that returns its argument (WebKit's
+   +[_WKRemoteObjectInterface remoteObjectInterfaceWithProtocol:] relies on that) */
+CFTypeRef CFMakeCollectable(CFTypeRef cf) { return cf; }
 /* weak CloudKit constants SafariCore imports: CloudKit is not shipped here, so provide harmless values */
 NSString *const CKErrorDomain = @"CKErrorDomain";
 NSString *const CKContainerIDKey = @"CKContainerID";
@@ -215,7 +218,43 @@ NSStringEncoding CFStringConvertEncodingToNSStringEncoding(CFStringEncoding e) {
 }
 CFStringRef CFStringGetNameOfEncoding(CFStringEncoding e) { return (CFStringRef)[NSString localizedNameOfStringEncoding:CFStringConvertEncodingToNSStringEncoding(e)]; }
 const char *CFStringGetCStringPtr(CFStringRef s, CFStringEncoding e) { return NULL; } /* allowed: callers fall back to CFStringGetCString */
-CFIndex CFStringGetLength(CFStringRef s) { return s ? (CFIndex)[(NSString *)s length] : 0; }
+void CFStringGetCharacters(CFStringRef s, CFRange r, UniChar *buf) {
+    if (s && buf) [(NSString *)s getCharacters:(unichar *)buf range:NSMakeRange((NSUInteger)r.location, (NSUInteger)r.length)];
+}
+const UniChar *CFStringGetCharactersPtr(CFStringRef s) { (void)s; return NULL; } /* allowed: callers fall back to CFStringGetCharacters */
+static CFStringRef cf_str_log(const char *fn, CFIndex n, CFStringRef r) {
+    if (getenv("SCION_PROTO_DEBUG")) {
+        char b[128]; int k = snprintf(b, sizeof b, "scion: %s n=%ld -> %p\n", fn, (long)n, (void *)r);
+        if (k > 0) write(2, b, (size_t)k);
+    }
+    return r;
+}
+CFStringRef CFStringCreateWithCharacters(CFAllocatorRef a, const UniChar *c, CFIndex n) {
+    (void)a; return cf_str_log("CFStringCreateWithCharacters", n, (CFStringRef)[[NSString alloc] initWithCharacters:(const unichar *)c length:n > 0 ? (NSUInteger)n : 0]);
+}
+/* the buffer's owner keeps it alive (WTF's StringWrapperCFAllocator): copying is safe and keeps the deallocator unused */
+CFStringRef CFStringCreateWithCharactersNoCopy(CFAllocatorRef a, const UniChar *c, CFIndex n, CFAllocatorRef d) {
+    (void)a; (void)d; return cf_str_log("CFStringCreateWithCharactersNoCopy", n, (CFStringRef)[[NSString alloc] initWithCharacters:(const unichar *)c length:n > 0 ? (NSUInteger)n : 0]);
+}
+CFStringRef CFStringCreateWithBytesNoCopy(CFAllocatorRef a, const UInt8 *b, CFIndex n, CFStringEncoding e, Boolean ext, CFAllocatorRef d) {
+    (void)a; (void)d; (void)ext;
+    return cf_str_log("CFStringCreateWithBytesNoCopy", n, (CFStringRef)[[NSString alloc] initWithBytes:b length:(NSUInteger)(n > 0 ? n : 0) encoding:ns_encoding(e)]);
+}
+CFIndex CFStringGetMaximumSizeForEncoding(CFIndex n, CFStringEncoding e) {
+    switch (e) {
+    case kCFStringEncodingUTF32: case kCFStringEncodingUTF32BE: case kCFStringEncodingUTF32LE: return n * 4;
+    case kCFStringEncodingUTF16: case kCFStringEncodingUTF16BE: case kCFStringEncodingUTF16LE: return n * 2;
+    default: return n * 4;   /* UTF-8: a UTF-16 unit is at most 4 bytes */
+    }
+}
+CFIndex CFStringGetLength(CFStringRef s) {
+    CFIndex n = s ? (CFIndex)[(NSString *)s length] : 0;
+    if (getenv("SCION_PROTO_DEBUG")) {
+        char buf[256]; int k = snprintf(buf, sizeof buf, "scion: CFStringGetLength(%p)=%ld \"%.80s\"\n", (void *)s, (long)n, s ? [(NSString *)s UTF8String] : "");
+        if (k > 0) write(2, buf, k < (int)sizeof buf ? (size_t)k : sizeof buf - 1);
+    }
+    return n;
+}
 CFStringRef CFStringCreateWithCStringNoCopy(CFAllocatorRef a, const char *s, CFStringEncoding e, CFAllocatorRef del) {
     return s ? (CFStringRef)[[NSString alloc] initWithCString:s encoding:ns_encoding(e)] : NULL;
 }
@@ -398,8 +437,7 @@ const void *kCFBundleShortVersionStringKey = @"CFBundleShortVersionString";
 const void *kCFBundleSupportedPlatformsKey = @"CFBundleSupportedPlatforms";
 const void *kCFBundleURLSchemesKey = @"CFBundleURLSchemes";
 const void *kCFBundleURLTypesKey = @"CFBundleURLTypes";
-const void *kCFErrorDomainCFNetwork = @"kCFErrorDomainCFNetwork";
-const void *kCFStreamErrorCodeKey = @"kCFStreamErrorCodeKey";
+const void *kCFErrorDomainCFNetwork = @"kCFErrorDomainCFNetwork";const void *kCFStreamErrorCodeKey = @"kCFStreamErrorCodeKey";
 const void *kCFUserNotificationAlertHeaderKey = @"AlertHeader";
 const void *kCFUserNotificationAlertMessageKey = @"AlertMessage";
 const void *kCFUserNotificationAlternateButtonTitleKey = @"AlternateButtonTitle";
@@ -408,3 +446,27 @@ const void *kCFUserNotificationIconURLKey = @"IconURL";
 const void *kCFUserNotificationOtherButtonTitleKey = @"OtherButtonTitle";
 /* a CFTimeInterval global, not a pointer: code loads it with `ldr d0, [x8]` */
 const double kCFAbsoluteTimeIntervalSince1970 = 978307200.0;
+
+/* ---------------- CFURLRequest (CFNetwork's request object) ----------------
+ * CFNetwork is not shipped here: the request object is the toll-free bridged NSURLRequest,
+ * so -[NSURLRequest _CFURLRequest] returns it and these C functions read and write it.
+ * WebCore and Safari import them from CFNetwork and dyld resolves them here by name. */
+@interface NSURLRequest (MWCFURLRequest)
+- (id)_propertyForKey:(NSString *)k;
+- (void)_setProperty:(id)v forKey:(NSString *)k;
+@end
+typedef const void *CFURLRequestRef;
+typedef void *CFMutableURLRequestRef;
+static NSString *const kMWRequestPriority = @"_kCFURLRequestRequestPriority";
+static NSString *const kMWStorageSession = @"_kCFURLRequestStorageSession";
+uint32_t CFURLRequestGetRequestPriority(CFURLRequestRef r) { return [(NSNumber *)[(NSURLRequest *)r _propertyForKey:kMWRequestPriority] unsignedIntValue]; }
+void CFURLRequestSetRequestPriority(CFMutableURLRequestRef r, uint32_t p) { [(NSMutableURLRequest *)r _setProperty:[NSNumber numberWithUnsignedInt:p] forKey:kMWRequestPriority]; }
+CFURLRequestRef CFURLRequestCreateMutableCopy(CFAllocatorRef a, CFURLRequestRef r) { return (CFURLRequestRef)[(NSURLRequest *)r mutableCopy]; }
+void CFURLRequestSetHTTPRequestBody(CFMutableURLRequestRef r, CFDataRef body) { [(NSMutableURLRequest *)r setHTTPBody:(NSData *)body]; }
+void CFURLRequestSetHTTPRequestBodyStream(CFMutableURLRequestRef r, const void *s) { [(NSMutableURLRequest *)r setHTTPBodyStream:(NSInputStream *)s]; }
+void CFURLRequestSetProtocolProperty(CFMutableURLRequestRef r, CFStringRef k, CFTypeRef v) { [(NSMutableURLRequest *)r _setProperty:(id)v forKey:(NSString *)k]; }
+CFTypeRef CFURLRequestCopyProtocolPropertyForKey(CFURLRequestRef r, CFStringRef k) { return (CFTypeRef)[(id)[(NSURLRequest *)r _propertyForKey:(NSString *)k] retain]; }
+void CFURLRequestSetShouldPipelineHTTP(CFMutableURLRequestRef r, Boolean a, Boolean b) { }
+void CFURLRequestSetStorageSession(CFMutableURLRequestRef r, void *session) { [(NSMutableURLRequest *)r _setProperty:(id)session forKey:kMWStorageSession]; }
+void CFURLRequestAllowAllPOSTCaching(CFMutableURLRequestRef r) { }
+CFURLRef CFURLRequestGetURL(CFURLRequestRef r) { return (CFURLRef)[(NSURLRequest *)r URL]; }

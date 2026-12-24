@@ -161,7 +161,18 @@ static uint64_t resolve(Image &im, int ord, const char *name, bool weak = false)
      * defined there without being exported, visible only through the nlist table */
     if (target == &im || target == g_main)
         if (uint64_t v = find_nlist(target, name, target != &im)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s (nlist)\n", name, ord, (unsigned long long)v, target->path.c_str()); return v; }
-    for (Image *i : g_images) if (i != target) if (uint64_t v = find_export(i, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, i->path.c_str()); return v; }
+    /* Flat fallback, two passes: a real export in a shim beats libSystem's generated stub.
+     * g_images starts with libSystem, whose swiftstubs.s holds `mov x0,#0; ret` for every
+     * symbol Scion lacks; searching it first bound missing data imports (NSString constants)
+     * to code bytes, so `ldr x8,[got]; ldr x8,[x8]` produced a bogus object pointer. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (Image *i : g_images) {
+            if (i == target) continue;
+            if (pass == 0 && i == g_libsys) continue;
+            if (pass == 1 && i != g_libsys) continue;
+            if (uint64_t v = find_export(i, name)) { if (log) TRACE("resolve %s ord=%d -> %llx from %s\n", name, ord, (unsigned long long)v, i->path.c_str()); return v; }
+        }
+    }
     if (log) TRACE("resolve %s ord=%d -> missing (weak=%d)\n", name, ord, (int)weak);
     if (weak) { if (log) TRACE("resolve %s ord=%d -> NULL (weak)\n", name, ord); g_missing_weak.insert(name); return 0; } /* weak import not provided: NULL, like dyld */
     /* predicates that only gate optional work: answer false instead of exiting */
@@ -207,6 +218,8 @@ static std::string locate(const std::string &name, Image *loader) {
         {"Accounts", "Foundation"},   /* not shipped: AC* shims live in Foundation */
         {"AppleAccount", "Foundation"},   /* soft-linked by SafariCore's _AccountsLibrary; AC* shims live in Foundation */
         {"libAccessibility", "libSystem.B"},   /* AccessibilityUtilities: AX stubs live in libSystem */
+        {"libsystem_networkextension", "libSystem.B"},   /* NetworkExtension: ne_tracker_* stubs live in libSystem */
+        {"SocialLayer", "libSystem.B"},                  /* SocialLayer: soft-linked by SafariSharedUI; symbols stubbed in libSystem */
     };
     if (!name.rfind("@rpath/", 0)) {
         std::vector<std::string> rp = loader->rpaths;

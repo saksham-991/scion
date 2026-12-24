@@ -12,6 +12,7 @@ int pthread_mutex_lock(void *); int pthread_mutex_unlock(void *);
 int snprintf(char *, unsigned long, const char *, ...);
 long write(int, const void *, unsigned long);
 int pthread_cond_wait(void *, void *); int pthread_cond_signal(void *); int pthread_cond_broadcast(void *);
+char *getenv(const char *);
 struct timespec { int64_t tv_sec, tv_nsec; };
 int pthread_cond_timedwait_relative_np(void *, void *, const struct timespec *);
 int pthread_create(void **, const void *, void *(*)(void *), void *);
@@ -54,9 +55,18 @@ static int latch_decr(volatile int32_t *f) { /* 1 when the count reached zero */
         if (__atomic_compare_exchange_n(f, &old, nw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return (old & BLOCK_REFCOUNT_MASK) == 2;
     }
 }
+/* SCION_DISPATCH_LOG: trace the two blocks involved in the analytics completion crash */
+static void log_block_life(const char *what, struct Block_layout *b) {
+    if (!b || !getenv("SCION_DISPATCH_LOG")) return;
+    if ((uintptr_t)b->descriptor != 0x102924690 && (uintptr_t)b->descriptor != 0x1029403f0) return;
+    char buf[160]; int n = snprintf(buf, sizeof buf, "SCION_DISPATCH: %s block %p invoke %p flags %x desc %p\n",
+            what, b, (void *)b->invoke, b->flags, (void *)b->descriptor);
+    if (n > 0) write(2, buf, n);
+}
 void *_Block_copy(const void *arg) {
     struct Block_layout *b = (struct Block_layout *)arg;
     if (!b) return 0;
+    log_block_life("copy-src", b);
     if (b->flags & BLOCK_NEEDS_FREE) { latch_incr(&b->flags); return b; }
     if (b->flags & BLOCK_IS_GLOBAL) return b;
     struct Block_layout *r = malloc(b->descriptor->size);
@@ -66,12 +76,15 @@ void *_Block_copy(const void *arg) {
     r->flags |= BLOCK_NEEDS_FREE | 2;
     r->isa = _NSConcreteMallocBlock;
     if (b->flags & BLOCK_HAS_COPY_DISPOSE) b->descriptor->copy(r, b);
+    log_block_life("copy-dst", r);
     return r;
 }
 void _Block_release(const void *arg) {
     struct Block_layout *b = (struct Block_layout *)arg;
     if (!b || (b->flags & BLOCK_IS_GLOBAL) || !(b->flags & BLOCK_NEEDS_FREE)) return;
+    log_block_life("release", b);
     if (latch_decr(&b->flags)) {
+        log_block_life("free", b);
         if (b->flags & BLOCK_HAS_COPY_DISPOSE) b->descriptor->dispose(b);
         free(b);
     }
@@ -100,7 +113,16 @@ static void byref_release(struct Block_byref *b) {
 void _Block_object_assign(void *dst, const void *obj, int flags) {
     switch (flags & (BLOCK_FIELD_IS_OBJECT | BLOCK_FIELD_IS_BLOCK | BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK | BLOCK_BYREF_CALLER)) {
     case BLOCK_FIELD_IS_OBJECT: retain_obj(obj); *(const void **)dst = obj; break;
-    case BLOCK_FIELD_IS_BLOCK: *(void **)dst = _Block_copy(obj); break;
+    case BLOCK_FIELD_IS_BLOCK: {
+        struct Block_layout *src = (struct Block_layout *)obj;
+        if (getenv("SCION_DISPATCH_LOG")) {
+            char buf[200]; int n = snprintf(buf, sizeof buf, "SCION_DISPATCH: assign block dst %p src %p invoke %p flags %x desc %p\n", dst, obj,
+                    src ? (void *)src->invoke : 0, src ? src->flags : 0, src ? (void *)src->descriptor : 0);
+            if (n > 0) write(2, buf, n);
+        }
+        *(void **)dst = _Block_copy(obj);
+        break;
+    }
     case BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK:
     case BLOCK_FIELD_IS_BYREF: *(void **)dst = byref_copy((struct Block_byref *)obj); break;
     default: *(const void **)dst = obj; break; /* BYREF_CALLER variants: plain assignment */
@@ -232,8 +254,38 @@ void dispatch_async_f(struct dqueue *q, void *ctx, dfunc fn) {
         if (_scion_main_wake) _scion_main_wake();
     }
 }
-static void run_and_release(void *b) { call_block(b); _Block_release(b); }
-void dispatch_async(struct dqueue *q, void *block) { dispatch_async_f(q, _Block_copy(block), run_and_release); }
+static void log_block(const char *what, struct Block_layout *bl) {
+    if (!getenv("SCION_DISPATCH_LOG") || !bl) return;
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "SCION_DISPATCH: %s block %p invoke %p flags %x desc %p |", what, bl,
+            (void *)bl->invoke, bl->flags, (void *)bl->descriptor);
+    for (int k = -8; k < 8 && n > 0 && n < (int)sizeof buf - 24; k++)
+        n += snprintf(buf + n, sizeof buf - n, " %llx", (unsigned long long)((uint64_t *)bl)[k]);
+    if (n > (int)sizeof buf - 2) n = (int)sizeof buf - 2;
+    buf[n] = '\n'; write(2, buf, n + 1);
+}
+static void run_and_release(void *b) {
+    struct Block_layout *bl = (struct Block_layout *)b;
+    if (getenv("SCION_DISPATCH_LOG") && (!bl || !bl->invoke)) {
+        char buf[160]; int n = snprintf(buf, sizeof buf, "SCION_DISPATCH: running block %p with NULL invoke flags=%x desc=%p\n", b,
+                bl ? bl->flags : 0, bl ? (void *)bl->descriptor : 0);
+        if (n > 0) write(2, buf, n);
+        if (bl) _Block_release(b);
+        return;
+    }
+    log_block("enter", bl);
+    call_block(b);
+    if (getenv("SCION_DISPATCH_LOG")) {
+        char buf[96]; int n = snprintf(buf, sizeof buf, "SCION_DISPATCH: block %p returned\n", b);
+        if (n > 0) write(2, buf, n);
+    }
+    _Block_release(b);
+}
+void dispatch_async(struct dqueue *q, void *block) {
+    void *c = _Block_copy(block);
+    log_block("queued", c);
+    dispatch_async_f(q, c, run_and_release);
+}
 void dispatch_barrier_async(struct dqueue *q, void *block) { dispatch_async(q, block); } /* ponytail: concurrent barriers are not ordered */
 
 /* main queue: drained by whoever runs the main run loop (dispatch_main, CFRunLoopRun, NSApplication) */

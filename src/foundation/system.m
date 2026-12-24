@@ -200,6 +200,15 @@ void NSLogv(NSString *f, va_list ap) {
 void NSLog(NSString *f, ...) { va_list ap; va_start(ap, f); NSLogv(f, ap); va_end(ap); }
 
 NSString *NSStringFromClass(Class c) { return c ? [NSString stringWithUTF8String:class_getName(c)] : nil; }
+NSString *NSStringFromProtocol(Protocol *p) {
+    NSString *r = p ? [NSString stringWithUTF8String:protocol_getName(p)] : nil;
+    if (getenv("SCION_PROTO_DEBUG")) {
+        char buf[256]; int n = snprintf(buf, sizeof buf, "scion: NSStringFromProtocol p=%p name=%s -> %p\n", (void *)p, p && protocol_getName(p) ? protocol_getName(p) : "<null>", (void *)r);
+        if (n > 0) write(2, buf, n < (int)sizeof buf ? (size_t)n : sizeof buf - 1);
+    }
+    return r;
+}
+Protocol *NSProtocolFromString(NSString *n) { return n ? objc_getProtocol([n UTF8String]) : nil; }
 Class NSClassFromString(NSString *s) { return s ? objc_getClass([s UTF8String]) : Nil; }
 id NSAllocateObject(Class c, NSUInteger extraBytes, NSZone *zone) { (void)zone; return c ? class_createInstance(c, extraBytes) : nil; }
 void NSDeallocateObject(id o) { object_dispose(o); }
@@ -288,6 +297,7 @@ static NSTimeInterval now_ref(void) { struct timespec t; clock_gettime(0, &t); r
 - (instancetype)init { _t = now_ref(); return self; }
 + (instancetype)dateWithTimeIntervalSinceReferenceDate:(NSTimeInterval)t { NSDate *d = [[self alloc] init]; d->_t = t; return [d autorelease]; }
 + (instancetype)date { return [self dateWithTimeIntervalSinceReferenceDate:now_ref()]; }
++ (instancetype)now { return [self date]; }
 + (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)t { return [self dateWithTimeIntervalSinceReferenceDate:now_ref() + t]; }
 + (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)t { return [self dateWithTimeIntervalSinceReferenceDate:t - REF1970]; }
 + (instancetype)distantFuture { return [self dateWithTimeIntervalSinceReferenceDate:63113904000.0]; }
@@ -455,6 +465,11 @@ static void spawn(NSThread *t) { void *th; pthread_create(&th, 0, thread_start, 
 + (BOOL)isMainThread { return thread_obj() == main_thread; }
 - (BOOL)isMainThread { return self == main_thread; }
 + (BOOL)isMultiThreaded { return YES; }
+/* no symbolized backtrace: an empty list (NSException does the same here) */
++ (NSArray *)callStackSymbols { return [NSArray array]; }
++ (NSArray *)callStackReturnAddresses { return [NSArray array]; }
+- (NSArray *)callStackSymbols { return [NSArray array]; }
+- (NSArray *)callStackReturnAddresses { return [NSArray array]; }
 + (void)sleepForTimeInterval:(NSTimeInterval)t { if (t > 0) usleep((unsigned)(t * 1e6)); }
 + (void)sleepUntilDate:(NSDate *)d { [self sleepForTimeInterval:[d timeIntervalSinceNow]]; }
 + (void)detachNewThreadWithBlock:(void (^)(void))b { NSThread *t = [[NSThread alloc] init]; t->_block = _Block_copy(b); spawn(t); }

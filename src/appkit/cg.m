@@ -100,6 +100,9 @@ CGColorRef CGColorGetConstantColor(CFStringRef name) {
 }
 CGColorRef CGColorRetain(CGColorRef c) { if (c) [(id)c retain]; return c; }
 void CGColorRelease(CGColorRef c) { if (c) [(id)c release]; }
+/* CF type IDs: distinct from Foundation's (see swift.m CFGetTypeID, which matches these by class name) */
+CFTypeID CGColorGetTypeID(void) { return 62; }
+CFTypeID CGColorSpaceGetTypeID(void) { return 63; }
 size_t CGColorGetNumberOfComponents(CGColorRef c) { return c ? ((_MWCGColor *)c)->_n : 0; }
 const CGFloat *CGColorGetComponents(CGColorRef c) { return c ? ((_MWCGColor *)c)->_c : NULL; }
 CGFloat CGColorGetAlpha(CGColorRef c) { if (!c) return 0; _MWCGColor *x = (_MWCGColor *)c; return x->_c[x->_n - 1]; }
@@ -383,6 +386,49 @@ static BOOL has_stencil(MTLPixelFormat f) {
 }
 - (void)releaseDrawables { [_drawable release]; _drawable = nil; [_depth release]; _depth = nil; [_msaa release]; _msaa = nil; }
 @end
+/* SkyLight (WindowServer client library): there is no real connection here, but a stable
+ * non-zero id is enough for code that just passes it along to other CGS calls. Window
+ * queries answer from NSApp's window list so callers see the windows AppKit does own. */
+int CGSMainConnectionID(void) { return 1; }
+int CGSDefaultConnection(void) { return 1; }
+int CGSGetConnectionIDForPSN(const void *psn, int *out) { if (out) *out = 1; return 0; }
+CGError CGSPackagesEnableConnectionOcclusionNotifications(uint32_t cid, bool enable, bool *out) { if (out) *out = false; return kCGErrorSuccess; }
+CGError CGSPackagesEnableConnectionWindowModificationNotifications(uint32_t cid, bool enable, bool *out) { if (out) *out = true; return kCGErrorSuccess; }
+CGError CGSRegisterNotifyProc(void *proc, uint32_t type, void *arg) { return kCGErrorSuccess; }
+CGError CGSRegisterConnectionNotifyProc(uint32_t cid, void *proc, uint32_t type, void *arg) { return kCGErrorSuccess; }
+CGError CGSRemoveNotifyProc(void *proc, uint32_t type, void *arg) { return kCGErrorSuccess; }
+CGError CGSRequestNotificationsForWindows(uint32_t cid, uint32_t *wins, uint32_t n, void *arg) { return kCGErrorSuccess; }
+CGError CGSSetWindowAlpha(uint32_t cid, uint32_t wid, float alpha) { return kCGErrorSuccess; }
+CGError CGSSetWindowTags(uint32_t cid, uint32_t wid, uint32_t *tags, int size) { return kCGErrorSuccess; }
+CGError CGSSetWindowTitle(uint32_t cid, uint32_t wid, CFStringRef title) { return kCGErrorSuccess; }
+CGError CGSWindowSetBackdropBackgroundBleed(uint32_t cid, uint32_t wid, double bleed) { return kCGErrorSuccess; }
+CGError CGSGetScreenRectForWindow(uint32_t cid, uint32_t wid, CGRect *out) {
+    if (out) *out = CGRectMake(0, 0, [NSScreen mainScreen].frame.size.width, [NSScreen mainScreen].frame.size.height);
+    return kCGErrorSuccess;
+}
+CGError CGSGetWindowLevel(uint32_t cid, uint32_t wid, int32_t *out) { if (out) *out = 0; return kCGErrorSuccess; }
+CGError CGSGetOnScreenWindowCount(uint32_t cid, uint32_t space, int32_t *out) { if (out) *out = (int32_t)[[NSApp windows] count]; return kCGErrorSuccess; }
+CGError CGSGetOnScreenWindowList(uint32_t cid, uint32_t space, int32_t maxCount, uint32_t *list, int32_t *out) {
+    NSArray *wins = [NSApp windows]; int32_t n = 0;
+    for (NSWindow *w in wins) { if (n >= maxCount) break; if (list) list[n] = (uint32_t)w.windowNumber; n++; }
+    if (out) *out = n;
+    return kCGErrorSuccess;
+}
+CFArrayRef CGSCopySpaces(uint32_t cid, uint32_t mask) { return (CFArrayRef)[[NSArray alloc] init]; }
+CFArrayRef CGSCopySpacesForWindows(uint32_t cid, uint32_t mask, CFArrayRef windows) { return (CFArrayRef)[[NSArray alloc] init]; }
+uint64_t CGSSpaceWithName(uint32_t cid, CFStringRef name, uint32_t type) { return 0; }
+CFStringRef CGSSpaceCopyName(uint32_t cid, uint64_t space) { return CFSTR(""); }
+uint32_t CGSSpaceGetType(uint32_t cid, uint64_t space) { return 0; }
+CGError CGSSetWindowTransformAtPlacement(uint32_t cid, uint32_t wid, CGAffineTransform t) { return kCGErrorSuccess; }
+CGError CGSGetWindowTransformAtPlacement(uint32_t cid, uint32_t wid, CGAffineTransform *t) { if (t) *t = CGAffineTransformIdentity; return kCGErrorSuccess; }
+CGError CGSAddWindowsToSpaces(uint32_t cid, CFArrayRef windows, CFArrayRef spaces) { return kCGErrorSuccess; }
+CGError CGSFindWindowAndOwner(uint32_t cid, uint32_t wid, int32_t *out1, uint32_t *owner, uint32_t *out2) {
+    if (out1) *out1 = 0; if (owner) *owner = 1; if (out2) *out2 = 0;
+    return kCGErrorSuccess;
+}
+CGError CGSCaptureWindowsContentsToRect(uint32_t cid, uint32_t *wins, uint32_t n, CGRect rect, uint32_t options, void *image) { return kCGErrorFailure; }
+CFArrayRef CGSHWCaptureWindowList(uint32_t cid, uint32_t *wins, uint32_t n, uint32_t options) { return (CFArrayRef)[[NSArray alloc] init]; }
+CGError CGSPackagesAssignDraggedWindowToDestinationSpace(uint32_t cid, uint32_t wid, uint64_t space) { return kCGErrorSuccess; }
 void CGRectDivide(CGRect r, CGRect *slice, CGRect *rem, CGFloat amount, CGRectEdge edge) {
     r = CGRectStandardize(r);
     CGFloat w = r.size.width, h = r.size.height, a = fmax(0, amount);

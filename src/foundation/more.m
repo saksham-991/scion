@@ -195,6 +195,35 @@ static NSString *one_type(const char *t) { uint32_t s, a; const char *e = type_i
 - (NSUInteger)hash { return [[NSString stringWithUTF8String:_types] hash]; }
 - (NSString *)description { return [NSString stringWithFormat:@"<NSMethodSignature: %s>", _types]; }
 - (const char *)_typeString { return _types; }
+/* private Foundation API used by WebKit's _WKRemoteObjectInterface: the class encoded in an
+ * object argument's type (@"ClassName"), and the signature embedded in a block argument (@?<sig>). */
+- (Class)_classForObjectAtArgumentIndex:(NSUInteger)i {
+    if (i >= _nargs) return Nil;
+    const char *t = skip_qual(_args[i].type);
+    if (!t || *t != '@') return Nil;
+    t++;
+    if (*t != '"') return Nil;
+    t++;
+    const char *e = strchr(t, '"');
+    if (!e || e == t) return Nil;
+    char name[256]; size_t len = (size_t)(e - t);
+    if (len >= sizeof name) return Nil;
+    memcpy(name, t, len); name[len] = 0;
+    return objc_getClass(name);
+}
+- (NSMethodSignature *)_signatureForBlockAtArgumentIndex:(NSUInteger)i {
+    if (i >= _nargs) return nil;
+    const char *t = skip_qual(_args[i].type);
+    if (!t || t[0] != '@' || t[1] != '?') return nil;
+    t += 2;
+    if (*t != '<') return nil;
+    const char *e = strchr(t, '>');
+    if (!e) return nil;
+    char sig[1024]; size_t len = (size_t)(e - t - 1);
+    if (len >= sizeof sig) return nil;
+    memcpy(sig, t + 1, len); sig[len] = 0;
+    return [NSMethodSignature signatureWithObjCTypes:sig];
+}
 @end
 
 /* ======================================================================= NSInvocation */
@@ -989,7 +1018,7 @@ static NSURLCache *g_url_cache;
 
 /* ======================================================================= URL loading: requests, responses, URLSession */
 static NSTimeInterval default_request_timeout = 60;
-@implementation NSURLRequest { @protected NSURL *_url; NSString *_method; NSMutableDictionary *_headers; NSData *_body; NSTimeInterval _timeout; NSURLRequestCachePolicy _policy; BOOL _noCookies; }
+@implementation NSURLRequest { @protected NSURL *_url; NSString *_method; NSMutableDictionary *_headers; NSData *_body; NSInputStream *_bodyStream; NSURL *_mainDocumentURL; NSArray *_contentDispositionEncodingFallbackArray; NSMutableDictionary *_properties; NSTimeInterval _timeout; NSURLRequestCachePolicy _policy; BOOL _noCookies; }
 + (void)setDefaultTimeoutInterval:(NSTimeInterval)t { default_request_timeout = t; }
 + (NSTimeInterval)defaultTimeoutInterval { return default_request_timeout; }
 + (instancetype)requestWithURL:(NSURL *)u { return [[[self alloc] initWithURL:u] autorelease]; }
@@ -998,17 +1027,59 @@ static NSTimeInterval default_request_timeout = 60;
 - (instancetype)initWithURL:(NSURL *)u cachePolicy:(NSURLRequestCachePolicy)p timeoutInterval:(NSTimeInterval)t {
     _url = [u copy]; _method = @"GET"; _headers = [[NSMutableDictionary alloc] init]; _timeout = t; _policy = p; return self;
 }
-- (void)dealloc { [_url release]; [_method release]; [_headers release]; [_body release]; [super dealloc]; }
-- (id)copyWithZone:(NSZone *)z { NSURLRequest *r = [[NSURLRequest alloc] initWithURL:_url cachePolicy:_policy timeoutInterval:_timeout]; [r->_method release]; r->_method = [_method copy]; [r->_headers addEntriesFromDictionary:_headers]; r->_body = [_body copy]; r->_noCookies = _noCookies; return r; }
-- (id)mutableCopyWithZone:(NSZone *)z { NSMutableURLRequest *r = [[NSMutableURLRequest alloc] initWithURL:_url cachePolicy:_policy timeoutInterval:_timeout]; [r setHTTPMethod:_method]; [r setAllHTTPHeaderFields:_headers]; [r setHTTPBody:_body]; [r setHTTPShouldHandleCookies:!_noCookies]; return r; }
+- (void)dealloc { [_url release]; [_method release]; [_headers release]; [_body release]; [_bodyStream release]; [_mainDocumentURL release]; [_contentDispositionEncodingFallbackArray release]; [_properties release]; [super dealloc]; }
+- (id)copyWithZone:(NSZone *)z { NSURLRequest *r = [[NSURLRequest alloc] initWithURL:_url cachePolicy:_policy timeoutInterval:_timeout]; [r->_method release]; r->_method = [_method copy]; [r->_headers addEntriesFromDictionary:_headers]; r->_body = [_body copy]; r->_bodyStream = [_bodyStream retain]; r->_mainDocumentURL = [_mainDocumentURL copy]; r->_contentDispositionEncodingFallbackArray = [_contentDispositionEncodingFallbackArray copy]; r->_properties = [_properties mutableCopy]; r->_noCookies = _noCookies; return r; }
+- (id)mutableCopyWithZone:(NSZone *)z { NSMutableURLRequest *r = [[NSMutableURLRequest alloc] initWithURL:_url cachePolicy:_policy timeoutInterval:_timeout]; [r setHTTPMethod:_method]; [r setAllHTTPHeaderFields:_headers]; [r setHTTPBody:_body]; [r setHTTPBodyStream:_bodyStream]; [r setMainDocumentURL:_mainDocumentURL]; [r setContentDispositionEncodingFallbackArray:_contentDispositionEncodingFallbackArray]; [r setHTTPShouldHandleCookies:!_noCookies]; for (NSString *k in _properties) [r _setProperty:_properties[k] forKey:k]; return r; }
 - (BOOL)HTTPShouldHandleCookies { return !_noCookies; }
 - (NSURL *)URL { return _url; }
 - (NSString *)HTTPMethod { return _method; }
 - (NSDictionary *)allHTTPHeaderFields { return [[_headers copy] autorelease]; }
 - (NSString *)valueForHTTPHeaderField:(NSString *)f { for (NSString *k in _headers) if ([k caseInsensitiveCompare:f] == NSOrderedSame) return _headers[k]; return nil; }
 - (NSData *)HTTPBody { return _body; }
+- (NSInputStream *)HTTPBodyStream { return _bodyStream; }
+- (NSURL *)mainDocumentURL { return _mainDocumentURL; }
+- (NSArray *)contentDispositionEncodingFallbackArray { return _contentDispositionEncodingFallbackArray ?: @[]; }
+/* CFNetwork SPI: per-request properties */
+- (id)_propertyForKey:(NSString *)k { return _properties[k]; }
+/* the CF request object is this object (see cf.m's CFURLRequest functions) */
+- (void *)_CFURLRequest { return self; }
+/* private CFNetwork knobs: there is no privacy proxy here, so nothing fails closed */
+- (BOOL)_privacyProxyFailClosed { return NO; }
+- (BOOL)_useEnhancedPrivacyMode { return NO; }
+- (BOOL)_privacyProxyFailClosedForUnreachableHosts { return NO; }
+- (BOOL)_privacyProxyFailClosedForUnreachableNonMainHosts { return NO; }
 - (NSTimeInterval)timeoutInterval { return _timeout; }
 - (NSURLRequestCachePolicy)cachePolicy { return _policy; }
+/* NSSecureCoding: WebKit's IPC layer archives requests and requires conformance */
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)c {
+    [c encodeObject:_url forKey:@"NSURLRequestURL"];
+    [c encodeObject:_method forKey:@"NSURLRequestMethod"];
+    [c encodeObject:_headers forKey:@"NSURLRequestHeaders"];
+    [c encodeObject:_body forKey:@"NSURLRequestBody"];
+    [c encodeObject:_bodyStream forKey:@"NSURLRequestBodyStream"];
+    [c encodeObject:_mainDocumentURL forKey:@"NSURLRequestMainDocumentURL"];
+    [c encodeObject:_contentDispositionEncodingFallbackArray forKey:@"NSURLRequestContentDispositionEncodingFallbackArray"];
+    [c encodeObject:_properties forKey:@"NSURLRequestProperties"];
+    [c encodeDouble:_timeout forKey:@"NSURLRequestTimeout"];
+    [c encodeInt64:_policy forKey:@"NSURLRequestCachePolicy"];
+    [c encodeBool:_noCookies forKey:@"NSURLRequestNoCookies"];
+}
+- (instancetype)initWithCoder:(NSCoder *)c {
+    _url = [[c decodeObjectForKey:@"NSURLRequestURL"] retain];
+    _method = [[c decodeObjectForKey:@"NSURLRequestMethod"] retain];
+    _headers = [[c decodeObjectForKey:@"NSURLRequestHeaders"] mutableCopy];
+    if (!_headers) _headers = [[NSMutableDictionary alloc] init];
+    _body = [[c decodeObjectForKey:@"NSURLRequestBody"] retain];
+    _bodyStream = [[c decodeObjectForKey:@"NSURLRequestBodyStream"] retain];
+    _mainDocumentURL = [[c decodeObjectForKey:@"NSURLRequestMainDocumentURL"] retain];
+    _contentDispositionEncodingFallbackArray = [[c decodeObjectForKey:@"NSURLRequestContentDispositionEncodingFallbackArray"] retain];
+    _properties = [[c decodeObjectForKey:@"NSURLRequestProperties"] mutableCopy];
+    _timeout = [c decodeDoubleForKey:@"NSURLRequestTimeout"];
+    _policy = (NSURLRequestCachePolicy)[c decodeInt64ForKey:@"NSURLRequestCachePolicy"];
+    _noCookies = [c decodeBoolForKey:@"NSURLRequestNoCookies"];
+    return self;
+}
 @end
 @implementation NSMutableURLRequest
 - (void)setURL:(NSURL *)u { [_url release]; _url = [u copy]; }
@@ -1017,6 +1088,19 @@ static NSTimeInterval default_request_timeout = 60;
 - (void)addValue:(NSString *)v forHTTPHeaderField:(NSString *)f { NSString *o = _headers[f]; _headers[f] = o ? [NSString stringWithFormat:@"%@,%@", o, v] : v; }
 - (void)setAllHTTPHeaderFields:(NSDictionary *)d { [_headers removeAllObjects]; if (d) [_headers addEntriesFromDictionary:d]; }
 - (void)setHTTPBody:(NSData *)b { [_body release]; _body = [b copy]; }
+- (void)setHTTPBodyStream:(NSInputStream *)s { [_bodyStream release]; _bodyStream = [s retain]; }
+- (void)setMainDocumentURL:(NSURL *)u { [_mainDocumentURL release]; _mainDocumentURL = [u copy]; }
+- (void)setContentDispositionEncodingFallbackArray:(NSArray *)a { [_contentDispositionEncodingFallbackArray release]; _contentDispositionEncodingFallbackArray = [a copy]; }
+- (void)_setProperty:(id)v forKey:(NSString *)k {
+    if (!k) return;
+    if (!_properties) _properties = [[NSMutableDictionary alloc] init];
+    if (v) _properties[k] = v; else [_properties removeObjectForKey:k];
+}
+- (void)_removePropertyForKey:(NSString *)k { [_properties removeObjectForKey:k]; }
+- (void)_setPrivacyProxyFailClosed:(BOOL)b { }
+- (void)_setUseEnhancedPrivacyMode:(BOOL)b { }
+- (void)_setPrivacyProxyFailClosedForUnreachableHosts:(BOOL)b { }
+- (void)_setPrivacyProxyFailClosedForUnreachableNonMainHosts:(BOOL)b { }
 - (void)setTimeoutInterval:(NSTimeInterval)t { _timeout = t; }
 - (void)setCachePolicy:(NSURLRequestCachePolicy)p { _policy = p; }
 - (void)setHTTPShouldHandleCookies:(BOOL)b { _noCookies = !b; }
@@ -2151,4 +2235,17 @@ static NSAffineTransformStruct mul(NSAffineTransformStruct a, NSAffineTransformS
 }
 - (NSString *)stringFromDateInterval:(id)i { return [self stringFromDate:[i valueForKey:@"startDate"] toDate:[i valueForKey:@"endDate"]]; }
 - (NSString *)stringForObjectValue:(id)o { return nil; }
+@end
+
+/* ======================================================================= soft-linked private frameworks
+ * SocialLayer is not shipped here (dyld aliases it to libSystem): SafariSharedUI asserts that its
+ * classes exist after dlopen, so provide inert stand-ins. */
+@interface SLAttributionView : NSObject @end
+@implementation SLAttributionView @end
+@interface SLHighlightCenter : NSObject { id _delegate; } @end
+@implementation SLHighlightCenter
+- (id)delegate { return _delegate; }
+- (void)setDelegate:(id)d { if (d != _delegate) { [d retain]; [_delegate release]; _delegate = d; } }
+/* completion is called with (NSArray *highlights, NSError *error); nothing to highlight here */
+- (void)fetchHighlights:(void (^)(id, id))completion { if (completion) completion([NSArray array], nil); }
 @end

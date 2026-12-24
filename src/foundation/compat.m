@@ -93,6 +93,9 @@ const void *UTTypePDF = @"UTTypePDF";
 const void *_NSWindowDidChangeContentsHostedInLayerSurfaceNotification = @"_NSWindowDidChangeContentsHostedInLayerSurfaceNotification";
 const void *_kCFSystemVersionBuildVersionKey = @"_kCFSystemVersionBuildVersionKey";
 const void *_kCFSystemVersionProductUserVisibleVersionKey = @"_kCFSystemVersionProductUserVisibleVersionKey";
+const void *_kCFSystemVersionProductVersionKey = @"ProductVersion";
+const void *_kCFURLCachePartitionKey = @"_kCFURLCachePartitionKey";
+const void *_kCFURLStorageSessionIsPrivate = @"_kCFURLStorageSessionIsPrivate";
 const void *_kCFURLConnectionPropertyShouldSniff = @"_kCFURLConnectionPropertyShouldSniff";
 const void *_kLSAuditTokenKey = @"_kLSAuditTokenKey";
 const void *_kLSDisplayNameKey = @"_kLSDisplayNameKey";
@@ -152,6 +155,16 @@ const void *kSecAttrKeySizeInBits = @"kSecAttrKeySizeInBits";
 const void *kSecAttrKeyType = @"kSecAttrKeyType";
 const void *kSecAttrKeyTypeECSECPrimeRandom = @"kSecAttrKeyTypeECSECPrimeRandom";
 const void *kSecAttrLabel = @"kSecAttrLabel";
+const void *kSecAttrProtocol = @"kSecAttrProtocol";
+const void *kSecAttrProtocolHTTPS = @"kSecAttrProtocolHTTPS";
+const void *kSecAttrProtocolHTTP = @"kSecAttrProtocolHTTP";
+const void *kSecAttrAuthenticationType = @"kSecAttrAuthenticationType";
+const void *kSecAttrPort = @"kSecAttrPort";
+const void *kSecAttrGeneric = @"kSecAttrGeneric";
+const void *kSecAttrType = @"kSecAttrType";
+const void *kSecAttrCreator = @"kSecAttrCreator";
+const void *kSecAttrDescription = @"kSecAttrDescription";
+const void *kSecAttrComment = @"kSecAttrComment";
 const void *kSecAttrModificationDate = @"kSecAttrModificationDate";
 const void *kSecAttrSynchronizableAny = @"kSecAttrSynchronizableAny";
 const void *kSecAttrTokenID = @"kSecAttrTokenID";
@@ -168,6 +181,22 @@ const void *kUTTypeMovie = @"kUTTypeMovie";
 const void *kUTTypeWebArchive = @"kUTTypeWebArchive";
 
 const double CATransform3DIdentity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+/* CATransform3D is 16 CGFloats; defined here because QuartzCore maps to Metal and these are plain math */
+typedef struct { double m11,m12,m13,m14,m21,m22,m23,m24,m31,m32,m33,m34,m41,m42,m43,m44; } _MWCAT3D;
+static _MWCAT3D mw_cat3d_identity(void) { _MWCAT3D t = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; return t; }
+_MWCAT3D CATransform3DMakeScale(double sx, double sy, double sz) { _MWCAT3D t = mw_cat3d_identity(); t.m11 = sx; t.m22 = sy; t.m33 = sz; return t; }
+_MWCAT3D CATransform3DMakeTranslation(double tx, double ty, double tz) { _MWCAT3D t = mw_cat3d_identity(); t.m41 = tx; t.m42 = ty; t.m43 = tz; return t; }
+_MWCAT3D CATransform3DConcat(_MWCAT3D a, _MWCAT3D b) {
+    _MWCAT3D r; double *ra = &r.m11, *pa = &a.m11, *pb = &b.m11;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+        double v = 0; for (int k = 0; k < 4; k++) v += pa[i*4 + k] * pb[k*4 + j];
+        ra[i*4 + j] = v;
+    }
+    return r;
+}
+static int mw_cat3d_eq(_MWCAT3D a, _MWCAT3D b) { const double *x = &a.m11, *y = &b.m11; for (int i = 0; i < 16; i++) if (x[i] != y[i]) return 0; return 1; }
+int CATransform3DIsIdentity(_MWCAT3D t) { return mw_cat3d_eq(t, mw_cat3d_identity()); }
+int CATransform3DEqualToTransform(_MWCAT3D a, _MWCAT3D b) { return mw_cat3d_eq(a, b); }
 const float NSURLSessionTaskPriorityDefault = 0.5f;
 const float NSURLSessionTaskPriorityHigh = 1.0f;
 const float NSURLSessionTaskPriorityLow = 0.25f;
@@ -188,3 +217,29 @@ const char *const XPC_ACTIVITY_PRIORITY_MAINTENANCE = "Maintenance";
 const char *const XPC_ACTIVITY_RANDOM_INITIAL_DELAY = "RandomInitialDelay";
 const char *const XPC_ACTIVITY_REPEATING = "Repeating";
 const char *const XPC_ACTIVITY_REQUIRE_NETWORK_CONNECTIVITY = "RequireNetworkConnectivity";
+
+/* Foundation data globals Safari binds from Foundation (double-deref scan, 2026-12-24; libSystem's
+ * generated stub used to win the flat lookup and its code bytes became a bogus object pointer). */
+const void *NSExtensionJavaScriptPreprocessingResultsKey = @"NSExtensionJavaScriptPreprocessingResultsKey";
+const void *NSFileHFSTypeCode = @"NSFileHFSTypeCode";
+const void *NSLinguisticTagDash = @"Dash";
+const void *NSLinguisticTagOtherWord = @"OtherWord";
+const void *NSLinguisticTagPunctuation = @"Punctuation";
+const void *NSLinguisticTagSchemeNameTypeOrLexicalClass = @"NSLinguisticTagSchemeNameTypeOrLexicalClass";
+const void *NSLinguisticTagSentenceTerminator = @"SentenceTerminator";
+const void *NSLinguisticTagVerb = @"Verb";
+const void *NSMetadataItemURLKey = @"NSMetadataItemURLKey";
+const void *NSProgressEstimatedTimeKey = @"NSProgressEstimatedTimeKey";
+const void *NSProgressFileDownloadingSourceURLKey = @"NSProgressFileDownloadingSourceURLKey";
+const void *NSProgressFileIconOriginalRectKey = @"NSProgressFileIconOriginalRectKey";
+const void *NSProgressFileLocationCanChangeKey = @"NSProgressFileLocationCanChangeKey";
+const void *NSProgressFileOperationKindDecompressingAfterDownloading = @"NSProgressFileOperationKindDecompressingAfterDownloading";
+const void *NSProgressFileOperationKindKey = @"NSProgressFileOperationKindKey";
+const void *NSProgressFileURLKey = @"NSProgressFileURLKey";
+const void *NSProgressThroughputKey = @"NSProgressThroughputKey";
+const void *NSURLAuthenticationMethodOAuth = @"OAuth";
+const void *NSURLCredentialStorageRemoveSynchronizableCredentials = @"NSURLCredentialStorageRemoveSynchronizableCredentials";
+const void *NSURLProtectionSpaceFTPProxy = @"FTPProxy";
+const void *NSURLProtectionSpaceSOCKSProxy = @"SOCKSProxy";
+const void *NSUserActivityTypeBrowsingWeb = @"NSUserActivityTypeBrowsingWeb";
+const void *NSUserNotificationDefaultSoundName = @"NSUserNotificationDefaultSoundName";

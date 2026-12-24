@@ -13,6 +13,8 @@
 #include <dynarmic/interface/exclusive_monitor.h>
 
 /* ======================================================================= arm64 guest (dynarmic) */
+extern "C" void scion_guest_bt(uint64_t fp);
+extern "C" void scion_guest_sym(uint64_t x);
 /* a 16-byte compare-and-swap: lo/hi hold what is expected and get what was there when it differs */
 static inline bool cas128(uint64_t a, uint64_t &lo, uint64_t &hi, uint64_t nlo, uint64_t nhi) {
 #ifdef __x86_64__
@@ -221,7 +223,7 @@ struct ArmEnv final : Dynarmic::A64::UserCallbacks {
         if ((insn & 0xffff0000) == 0xdac10000 && ((insn >> 10) & 0x3f) <= 0x11) { jit->SetPC(pc + 4); return; }
         if (pauth(pc, insn)) return;
         fprintf(stderr, "scion: unsupported arm64 instruction %08x at pc=%llx\n", rd<uint32_t>(pc), (unsigned long long)pc);
-        if (getenv("SCION_CRASH_REGS")) dump_regs();
+        if (getenv("SCION_CRASH_REGS")) { dump_regs(); scion_guest_bt(jit->GetRegister(29)); scion_guest_sym(jit->GetRegister(30)); scion_guest_sym(jit->GetRegister(8)); scion_guest_sym(jit->GetRegister(0)); }
         hc_exit(126, 0, 0, 0, 0, 0);
     }
     /* ARMv8.3 pointer-auth branches, returns and loads: dynarmic doesn't decode them. No signature is ever

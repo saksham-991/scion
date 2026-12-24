@@ -646,8 +646,8 @@ static void draw_symbol(CGContextRef c, NSString *name, CGRect r, NSColor *col) 
         }
     } else if ([base isEqualToString:@"chevron.down"]) { CGFloat l[6] = {0.2, 0.64, 0.5, 0.34, 0.8, 0.64}; sym_line(c, l, 3); }
     else if ([base isEqualToString:@"chevron.up"]) { CGFloat l[6] = {0.2, 0.36, 0.5, 0.66, 0.8, 0.36}; sym_line(c, l, 3); }
-    else if ([base isEqualToString:@"chevron.left"]) { CGFloat l[6] = {0.64, 0.2, 0.34, 0.5, 0.64, 0.8}; sym_line(c, l, 3); }
-    else if ([base isEqualToString:@"chevron.right"]) { CGFloat l[6] = {0.36, 0.2, 0.66, 0.5, 0.36, 0.8}; sym_line(c, l, 3); }
+    else if ([base isEqualToString:@"chevron.left"] || [base isEqualToString:@"chevron.backward"]) { CGFloat l[6] = {0.64, 0.2, 0.34, 0.5, 0.64, 0.8}; sym_line(c, l, 3); }
+    else if ([base isEqualToString:@"chevron.right"] || [base isEqualToString:@"chevron.forward"]) { CGFloat l[6] = {0.36, 0.2, 0.66, 0.5, 0.36, 0.8}; sym_line(c, l, 3); }
     else if ([base isEqualToString:@"chevron.up.chevron.down"]) {
         CGFloat a[6] = {0.32, 0.6, 0.5, 0.8, 0.68, 0.6}, b[6] = {0.32, 0.4, 0.5, 0.2, 0.68, 0.4}; sym_line(c, a, 3); sym_line(c, b, 3);
     } else if ([base hasPrefix:@"xmark"]) { CGFloat a[4] = {0.25, 0.25, 0.75, 0.75}, b[4] = {0.25, 0.75, 0.75, 0.25}; sym_line(c, a, 2); sym_line(c, b, 2); }
@@ -721,13 +721,71 @@ static void draw_symbol(CGContextRef c, NSString *name, CGRect r, NSColor *col) 
         CGContextStrokeEllipseInRect(c, CGRectMake(0.12, 0.12, 0.76, 0.76)); CGContextFillEllipseInRect(c, CGRectMake(0.3, 0.3, 0.4, 0.4));
     } else if ([base hasPrefix:@"circle"]) {
         if (fill) CGContextFillEllipseInRect(c, CGRectMake(0.12, 0.12, 0.76, 0.76)); else CGContextStrokeEllipseInRect(c, CGRectMake(0.15, 0.15, 0.7, 0.7));
-    } else if ([base hasPrefix:@"square"]) {
+    } else if ([base hasPrefix:@"square"] && [base rangeOfString:@"on.square"].location == NSNotFound && ![base hasPrefix:@"square.and"] && ![base hasPrefix:@"square.stack"]) {
         if (fill) CGContextFillRect(c, CGRectMake(0.15, 0.15, 0.7, 0.7)); else CGContextStrokeRect(c, CGRectMake(0.18, 0.18, 0.64, 0.64));
-    } else if ([base hasPrefix:@"arrow"]) {
+    } else if ([base hasPrefix:@"arrow"] && [base rangeOfString:@"clockwise"].location == NSNotFound) {
         CGFloat a[4] = {0.5, 0.2, 0.5, 0.8}, h[6] = {0.28, 0.58, 0.5, 0.8, 0.72, 0.58};
         CGFloat ang = [base hasPrefix:@"arrow.down"] ? M_PI : [base hasPrefix:@"arrow.left"] ? M_PI / 2 : [base hasPrefix:@"arrow.right"] ? -M_PI / 2 : 0;
         CGContextTranslateCTM(c, 0.5, 0.5); CGContextRotateCTM(c, ang); CGContextTranslateCTM(c, -0.5, -0.5);
         sym_line(c, a, 2); sym_line(c, h, 3);
+    } else if ([base hasPrefix:@"chevron.forward.2"] || [base hasPrefix:@"chevron.backward.2"]) {
+        CGFloat l1[6] = {0.14, 0.24, 0.46, 0.5, 0.14, 0.76}, l2[6] = {0.48, 0.24, 0.80, 0.5, 0.48, 0.76};
+        if ([base hasPrefix:@"chevron.backward"]) { for (int i = 0; i < 6; i += 2) { l1[i] = 1 - l1[i]; l2[i] = 1 - l2[i]; } }
+        sym_line(c, l1, 3); sym_line(c, l2, 3);
+    } else if ([base hasPrefix:@"arrow.clockwise"] || [base hasPrefix:@"arrow.counterclockwise"]) {
+        CGContextSaveGState(c); CGContextTranslateCTM(c, 0.5, 0.5); if ([base hasPrefix:@"arrow.clockwise"]) CGContextScaleCTM(c, -1, 1); CGContextTranslateCTM(c, -0.5, -0.5);
+        CGContextBeginPath(c); CGContextAddArc(c, 0.5, 0.5, 0.32, M_PI * 0.25, M_PI * 1.75, 0); CGContextStrokePath(c);
+        CGContextRestoreGState(c);
+        CGFloat h[6] = {0.66, 0.84, 0.84, 0.72, 0.60, 0.66};
+        if ([base hasPrefix:@"arrow.counterclockwise"]) { for (int i = 0; i < 6; i += 2) h[i] = 1 - h[i]; }
+        sym_line(c, h, 3);
+    } else if ([base hasPrefix:@"page.menu"] || [base hasPrefix:@"doc.text"] || [base hasPrefix:@"list.bullet.rectangle"]) {
+        CGContextSetLineWidth(c, 0.075);
+        CGPathRef p = CGPathCreateWithRoundedRect(CGRectMake(0.16, 0.12, 0.68, 0.76), 0.12, 0.12, NULL);
+        CGContextAddPath(c, p); CGContextStrokePath(c); CGPathRelease(p);
+        for (int i = 0; i < 3; i++) { CGFloat l[4] = {0.3, 0.66 - i * 0.17, 0.7, 0.66 - i * 0.17}; sym_line(c, l, 2); }
+    } else if ([base hasPrefix:@"star.square.on.square"]) {
+        CGContextSetLineWidth(c, 0.075);
+        CGContextStrokeRect(c, CGRectMake(0.28, 0.08, 0.56, 0.56));
+        CGPathRef p = CGPathCreateWithRoundedRect(CGRectMake(0.12, 0.24, 0.56, 0.62), 0.08, 0.08, NULL);
+        CGContextAddPath(c, p); CGContextStrokePath(c); CGPathRelease(p);
+        CGFloat s[10]; for (int i = 0; i < 10; i++) { CGFloat a = M_PI / 2 + i * M_PI / 5, rr = (i & 1) ? 0.09 : 0.2; s[i * 2] = 0.4 + rr * cos(a); s[i * 2 + 1] = 0.55 + rr * sin(a); }
+        sym_line(c, s, 10); CGContextClosePath(c);
+    } else if ([base hasPrefix:@"star"] || [base hasPrefix:@"star.fill"]) {
+        CGFloat s[10]; for (int i = 0; i < 10; i++) { CGFloat a = M_PI / 2 + i * M_PI / 5, rr = (i & 1) ? 0.2 : 0.44; s[i * 2] = 0.5 + rr * cos(a); s[i * 2 + 1] = 0.5 + rr * sin(a); }
+        if ([name hasSuffix:@".fill"]) sym_fill(c, s, 10); else { CGContextBeginPath(c); CGContextMoveToPoint(c, s[0], s[1]); for (int i = 1; i < 10; i++) CGContextAddLineToPoint(c, s[i * 2], s[i * 2 + 1]); CGContextClosePath(c); CGContextStrokePath(c); }
+    } else if ([base hasPrefix:@"sidebar.leading"] || [base hasPrefix:@"sidebar.left"] || [base hasPrefix:@"sidebar"] || [base hasPrefix:@"sidebar.trailing"] || [base hasPrefix:@"sidebar.right"]) {
+        CGContextSetLineWidth(c, 0.08);
+        CGPathRef p = CGPathCreateWithRoundedRect(CGRectMake(0.12, 0.16, 0.76, 0.68), 0.12, 0.12, NULL);
+        CGContextAddPath(c, p); CGContextStrokePath(c); CGPathRelease(p);
+        BOOL right = [base hasPrefix:@"sidebar.trailing"] || [base hasPrefix:@"sidebar.right"];
+        CGFloat x = right ? 0.68 : 0.32; CGFloat l[4] = {x, 0.16, x, 0.84}; sym_line(c, l, 2);
+    } else if ([base hasPrefix:@"square.on.square"] || [base hasPrefix:@"plus.square.on.square"] || [base hasPrefix:@"square.stack"]) {
+        CGContextSetLineWidth(c, 0.075);
+        CGContextStrokeRect(c, CGRectMake(0.30, 0.1, 0.56, 0.56));
+        CGPathRef p = CGPathCreateWithRoundedRect(CGRectMake(0.14, 0.26, 0.56, 0.60), 0.08, 0.08, NULL);
+        CGContextAddPath(c, p); CGContextStrokePath(c); CGPathRelease(p);
+        if ([base hasPrefix:@"plus.square"]) { CGFloat a[4] = {0.42, 0.42, 0.42, 0.70}, q[4] = {0.28, 0.56, 0.56, 0.56}; sym_line(c, a, 2); sym_line(c, q, 2); }
+    } else if ([base hasPrefix:@"square.and.arrow.up"] || [base hasPrefix:@"square.and.arrow.up.on.square"] || [base hasPrefix:@"arrow.up.square"]) {
+        CGContextSetLineWidth(c, 0.075);
+        CGFloat u[8] = {0.3, 0.56, 0.3, 0.16, 0.7, 0.16, 0.7, 0.56}; sym_line(c, u, 4);
+        CGFloat a[4] = {0.5, 0.2, 0.5, 0.84}, h[6] = {0.32, 0.66, 0.5, 0.86, 0.68, 0.66}; sym_line(c, a, 2); sym_line(c, h, 3);
+    } else if ([base isEqualToString:@"plus.circle"] || [base hasPrefix:@"plus.circle."] || [base hasPrefix:@"plus.circle.fill"]) {
+        if (fill || [base hasPrefix:@"plus.circle.fill"]) { CGContextFillEllipseInRect(c, CGRectMake(0.1, 0.1, 0.8, 0.8)); CGContextSetStrokeColorWithColor(c, [NSColor whiteColor].CGColor); }
+        else CGContextStrokeEllipseInRect(c, CGRectMake(0.12, 0.12, 0.76, 0.76));
+        CGFloat a[4] = {0.5, 0.28, 0.5, 0.72}, b[4] = {0.28, 0.5, 0.72, 0.5}; sym_line(c, a, 2); sym_line(c, b, 2);
+    } else if ([base hasPrefix:@"safari"] || [base hasPrefix:@"globe"] || [base hasPrefix:@"network"] || [base hasPrefix:@"compass"]) {
+        CGContextStrokeEllipseInRect(c, CGRectMake(0.1, 0.1, 0.8, 0.8));
+        if ([base hasPrefix:@"safari"] || [base hasPrefix:@"compass"]) {
+            CGContextSaveGState(c); CGContextTranslateCTM(c, 0.5, 0.5); CGContextRotateCTM(c, -M_PI / 4);
+            CGFloat a[8] = {-0.06, 0.32, 0.06, 0.32, 0.06, -0.32, -0.06, -0.32}; sym_fill(c, a, 4);
+            CGContextRestoreGState(c);
+            CGContextSetStrokeColorWithColor(c, col.CGColor); CGFloat l[4] = {0.2, 0.8, 0.8, 0.2}; CGContextSetLineWidth(c, 0.05); sym_line(c, l, 2);
+        } else {
+            CGContextSaveGState(c); CGContextTranslateCTM(c, 0.5, 0.5); CGContextScaleCTM(c, 0.42, 1); CGContextTranslateCTM(c, -0.5, -0.5);
+            CGContextStrokeEllipseInRect(c, CGRectMake(0.1, 0.1, 0.8, 0.8)); CGContextRestoreGState(c);
+            CGFloat l[4] = {0.1, 0.5, 0.9, 0.5}, v[4] = {0.5, 0.1, 0.5, 0.9}; sym_line(c, l, 2); sym_line(c, v, 2);
+        }
     } else CGContextFillEllipseInRect(c, CGRectMake(0.35, 0.35, 0.3, 0.3)); /* anything else: a dot */
     CGContextRestoreGState(c);
 }
@@ -746,10 +804,18 @@ static NSMutableDictionary *g_named;
     return i;
 }
 + (NSImage *)imageWithSystemSymbolName:(NSString *)n accessibilityDescription:(NSString *)d {
+    if (getenv("SCION_SYMBOL_DUMP")) { char b[256]; int k = snprintf(b, sizeof b, "[symbol] %s\n", [n UTF8String] ?: "?"); write(2, b, (size_t)k); }
     NSImage *i = [[[self alloc] initWithSize:NSMakeSize(16, 16)] autorelease];
     i->_symbol = [n copy]; i.template = YES; i.accessibilityDescription = d;
     return i;
 }
+/* private variant (SF Symbols the system keeps out of the public catalog): same placeholder */
++ (NSImage *)imageWithPrivateSystemSymbolName:(NSString *)n accessibilityDescription:(NSString *)d {
+    return [self imageWithSystemSymbolName:n accessibilityDescription:d];
+}
+/* symbol configuration (size/weight/color): the placeholder keeps its size */
+- (NSImage *)imageWithSymbolConfiguration:(id)c { return self; }
+- (BOOL)_isSymbolImage { return _symbol != nil; }
 + (NSImage *)imageWithSize:(NSSize)s flipped:(BOOL)f drawingHandler:(BOOL (^)(NSRect))h {
     NSImage *i = [[[self alloc] initWithSize:s] autorelease];
     i->_handler = [h copy]; i->_hflipped = f;
@@ -803,6 +869,12 @@ static NSMutableDictionary *g_named;
         b = [self _mwRenderWidth:(size_t)ceil(_size.width * s) height:(size_t)ceil(_size.height * s)];
     }
     return [b CGImage];
+}
+/* CALayer contents for a backing scale (AppKit returns the CGImage at that resolution) */
+- (id)layerContentsForContentsScale:(CGFloat)scale {
+    NSBitmapImageRep *b = [self _mwBitmap];
+    if (!b) b = [self _mwRenderWidth:(size_t)ceil(_size.width * scale) height:(size_t)ceil(_size.height * scale)];
+    return (id)[b CGImage];
 }
 - (NSData *)TIFFRepresentation {
     NSBitmapImageRep *b = [self _mwBitmap];
@@ -907,6 +979,11 @@ static void render_view(NSView *v, CGContextRef c, CGFloat alpha, CAMetalLayer *
 static void render_body(NSView *v, CGContextRef c, CGFloat alpha, CAMetalLayer **metal) {
     CALayer *L = v.layer;
     NSRect b = v.bounds;
+    if (getenv("SCION_BODY_DUMP") && strstr(class_getName(object_getClass(v)), "UnifiedField")) {
+        fprintf(stderr, "[body] %s L=%p wul=%d hidden=%d frame=%.0fx%.0f dr=%p nsv=%p str=%s ph=%s\n", class_getName(object_getClass(v)), (void *)L, L ? (int)v.wantsUpdateLayer : -1, (int)v.isHidden, (double)b.size.width, (double)b.size.height,
+                (void *)[v methodForSelector:@selector(drawRect:)], (void *)method_getImplementation(class_getInstanceMethod([NSView class], @selector(drawRect:))),
+                [v isKindOfClass:[NSTextField class]] ? [[(NSTextField *)v stringValue] UTF8String] : "?", [v isKindOfClass:[NSTextField class]] ? [[(NSTextField *)v placeholderString] UTF8String] : "?");
+    }
     CGContextSaveGState(c);
     alpha *= v.alphaValue * (L ? L.opacity : 1);
     CGContextSetAlpha(c, alpha);
@@ -930,16 +1007,32 @@ static void render_body(NSView *v, CGContextRef c, CGFloat alpha, CAMetalLayer *
             CGContextRestoreGState(c);
         }
         NSCell *cell = [v isKindOfClass:[NSControl class]] ? [(NSControl *)v cell] : nil;
+        BOOL layerDrew = NO;
         if (cell && mw_cell_is_custom(cell, v)) {   /* a cell subclass of the app's draws its control */
             CGContextSaveGState(c);
             [cell drawWithFrame:b inView:v];
             CGContextRestoreGState(c);
             [NSGraphicsContext setCurrentContext:g];
-        } else if (!(L && v.wantsUpdateLayer) && [v methodForSelector:@selector(drawRect:)] != method_getImplementation(class_getInstanceMethod([NSView class], @selector(drawRect:)))) {
+        } else if (!layerDrew && !(L && v.wantsUpdateLayer) && [v methodForSelector:@selector(drawRect:)] != method_getImplementation(class_getInstanceMethod([NSView class], @selector(drawRect:)))) {
             CGContextSaveGState(c);
             [v drawRect:b];
             CGContextRestoreGState(c);
             [NSGraphicsContext setCurrentContext:g];
+        }
+        /* Safari's unified field has its own drawRect that omits the hint string: draw it and center icon+text ourselves */
+        if ([v isKindOfClass:[NSTextField class]] && strcmp(class_getName(object_getClass(v)), "NSTextField") != 0) {
+            NSTextField *tf = (NSTextField *)v; NSString *ph = [tf placeholderString];
+            if (![tf.stringValue length] && [ph length]) {
+                NSFont *f = tf.font ?: [NSFont systemFontOfSize:13];
+                CGFloat tw = mw_text_size(ph, f).width, left = fmax(4, (b.size.width - (24 + tw)) / 2);
+                for (NSView *s in v.subviews) {
+                    if (s.isHidden || s.subviews.count == 0 || s.frame.size.width > 120) continue;
+                    CGFloat cx = (b.size.width - s.frame.size.width) / 2;
+                    if (fabs(s.frame.origin.x - cx) < 12) { NSRect fr = s.frame; fr.origin.x = left; s.frame = fr; }
+                }
+                mw_draw_text_in(ph, NSMakeRect(left + 24, 0, b.size.width - left - 32, b.size.height), f,
+                                [NSColor colorWithWhite:1 alpha:0.55], NSTextAlignmentLeft, NSLineBreakByTruncatingTail, NO, YES);
+            }
         }
         if (L.borderWidth > 0 && L.borderColor) mw_stroke_round(b, radius, L.borderWidth, [NSColor colorWithCGColor:L.borderColor]);
     }
@@ -1016,7 +1109,10 @@ NSString *const NSImageCompressionFactor = @"NSImageCompressionFactor";
 /* ======================================================================= UniformTypeIdentifiers (image types), ImageIO (writing) */
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-UTType *UTTypePNG, *UTTypeJPEG, *UTTypeTIFF, *UTTypeGIF, *UTTypeBMP, *UTTypeImage, *UTTypeData;
+UTType *UTTypePNG, *UTTypeJPEG, *UTTypeTIFF, *UTTypeGIF, *UTTypeBMP, *UTTypeImage, *UTTypeData,
+    *UTTypeApplication, *UTTypeApplicationBundle, *UTTypeApplicationExtension, *UTTypeCommaSeparatedText,
+    *UTTypeDirectory, *UTTypeFolder, *UTTypeHTML, *UTTypeJSON, *UTTypePDF, *UTTypePropertyList,
+    *UTTypeResolvable, *UTTypeURL, *UTTypeWebArchive, *UTTypeZIP;
 static NSDictionary *mw_ut_ext(void) {
     return @{@"public.png": @"png", @"public.jpeg": @"jpeg", @"public.tiff": @"tiff", @"com.compuserve.gif": @"gif", @"com.microsoft.bmp": @"bmp",
              @"public.image": @"", @"public.data": @""};
@@ -1027,6 +1123,37 @@ static NSDictionary *mw_ut_ext(void) {
     UTTypeTIFF = [[UTType typeWithIdentifier:@"public.tiff"] retain]; UTTypeGIF = [[UTType typeWithIdentifier:@"com.compuserve.gif"] retain];
     UTTypeBMP = [[UTType typeWithIdentifier:@"com.microsoft.bmp"] retain]; UTTypeImage = [[UTType typeWithIdentifier:@"public.image"] retain];
     UTTypeData = [[UTType typeWithIdentifier:@"public.data"] retain];
+    UTTypeApplication = [[UTType typeWithIdentifier:@"com.apple.application"] retain];
+    UTTypeApplicationBundle = [[UTType typeWithIdentifier:@"com.apple.application-bundle"] retain];
+    UTTypeApplicationExtension = [[UTType typeWithIdentifier:@"com.apple.application-extension"] retain];
+    UTTypeCommaSeparatedText = [[UTType typeWithIdentifier:@"public.comma-separated-values-text"] retain];
+    UTTypeDirectory = [[UTType typeWithIdentifier:@"public.directory"] retain];
+    UTTypeFolder = [[UTType typeWithIdentifier:@"public.folder"] retain];
+    UTTypeHTML = [[UTType typeWithIdentifier:@"public.html"] retain];
+    UTTypeJSON = [[UTType typeWithIdentifier:@"public.json"] retain];
+    UTTypePDF = [[UTType typeWithIdentifier:@"com.adobe.pdf"] retain];
+    UTTypePropertyList = [[UTType typeWithIdentifier:@"com.apple.property-list"] retain];
+    UTTypeResolvable = [[UTType typeWithIdentifier:@"com.apple.resolvable"] retain];
+    UTTypeURL = [[UTType typeWithIdentifier:@"public.url"] retain];
+    UTTypeWebArchive = [[UTType typeWithIdentifier:@"com.apple.webarchive"] retain];
+    UTTypeZIP = [[UTType typeWithIdentifier:@"public.zip-archive"] retain];
+}
+static NSArray *mw_ut_supers(NSString *i) {
+    static NSDictionary *m;
+    if (!m) m = [@{@"public.png": @[@"public.image"], @"public.jpeg": @[@"public.image"], @"public.tiff": @[@"public.image"],
+        @"com.compuserve.gif": @[@"public.image"], @"com.microsoft.bmp": @[@"public.image"], @"public.image": @[@"public.data"],
+        @"public.folder": @[@"public.directory"], @"public.directory": @[@"public.item"], @"public.data": @[@"public.item"],
+        @"public.zip-archive": @[@"public.archive"], @"public.json": @[@"public.text"], @"com.apple.property-list": @[@"public.data"],
+        @"public.html": @[@"public.text"], @"public.url": @[@"public.data"], @"com.apple.application-bundle": @[@"com.apple.application"],
+        @"com.apple.application": @[@"public.data"], @"com.apple.webarchive": @[@"public.data"], @"public.comma-separated-values-text": @[@"public.text"]} retain];
+    return m[i] ?: @[];
+}
+static BOOL mw_ut_conforms(NSString *a, NSString *b, int depth) {
+    if (!a || !b) return NO;
+    if ([a isEqual:b]) return YES;
+    if (depth > 6) return NO;
+    for (NSString *p in mw_ut_supers(a)) if (mw_ut_conforms(p, b, depth + 1)) return YES;
+    return NO;
 }
 + (instancetype)typeWithIdentifier:(NSString *)i { UTType *t = [[self new] autorelease]; t->_id = [i copy]; return t; }
 + (instancetype)typeWithFilenameExtension:(NSString *)e {
@@ -1038,6 +1165,7 @@ static NSDictionary *mw_ut_ext(void) {
 - (id)copyWithZone:(NSZone *)z { return [self retain]; }
 - (NSString *)identifier { return _id; }
 - (NSString *)preferredFilenameExtension { NSString *e = mw_ut_ext()[_id]; return e.length ? e : nil; }
+- (BOOL)conformsToType:(UTType *)t { return t && mw_ut_conforms(_id, [(UTType *)t identifier], 0); }
 - (BOOL)isEqual:(id)o { return [o isKindOfClass:[UTType class]] && [_id isEqual:((UTType *)o)->_id]; }
 - (NSUInteger)hash { return _id.hash; }
 - (NSString *)description { return _id; }

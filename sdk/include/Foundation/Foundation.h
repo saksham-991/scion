@@ -1772,18 +1772,21 @@ typedef NS_ENUM(NSUInteger, NSURLRequestCachePolicy) { NSURLRequestUseProtocolCa
     NSURLRequestReloadRevalidatingCacheData = 5 } NS_SWIFT_NAME(NSURLRequest.CachePolicy);
 @class NSURLResponse;
 NS_SWIFT_NAME(NSURLRequest)
-@interface NSURLRequest : NSObject <NSCopying, NSMutableCopying>
+@interface NSURLRequest : NSObject <NSCopying, NSMutableCopying, NSSecureCoding>
 + (instancetype)requestWithURL:(NSURL *)u; + (instancetype)requestWithURL:(NSURL *)u cachePolicy:(NSURLRequestCachePolicy)p timeoutInterval:(NSTimeInterval)t;
 - (instancetype)initWithURL:(NSURL *)u; - (instancetype)initWithURL:(NSURL *)u cachePolicy:(NSURLRequestCachePolicy)p timeoutInterval:(NSTimeInterval)t;
 @property (nullable, readonly, copy) NSURL *URL; @property (nullable, readonly, copy) NSString *HTTPMethod;
 @property (nullable, readonly, copy) NSDictionary<NSString *, NSString *> *allHTTPHeaderFields; @property (nullable, readonly, copy) NSData *HTTPBody;
+@property (nullable, readonly, retain) NSInputStream *HTTPBodyStream;
+@property (nullable, readonly, copy) NSURL *mainDocumentURL;
+@property (nullable, readonly, copy) NSArray<NSString *> *contentDispositionEncodingFallbackArray;
 @property (readonly) NSTimeInterval timeoutInterval; @property (readonly) NSURLRequestCachePolicy cachePolicy;
 @property (readonly) BOOL HTTPShouldHandleCookies;
 - (nullable NSString *)valueForHTTPHeaderField:(NSString *)f;
 @end
 NS_SWIFT_NAME(NSMutableURLRequest)
 @interface NSMutableURLRequest : NSURLRequest
-- (void)setURL:(nullable NSURL *)u; - (void)setHTTPMethod:(NSString *)m; - (void)setHTTPBody:(nullable NSData *)b;
+- (void)setURL:(nullable NSURL *)u; - (void)setHTTPMethod:(NSString *)m; - (void)setHTTPBody:(nullable NSData *)b; - (void)setHTTPBodyStream:(nullable NSInputStream *)s; - (void)setMainDocumentURL:(nullable NSURL *)u; - (void)setContentDispositionEncodingFallbackArray:(nullable NSArray<NSString *> *)a;
 - (void)setTimeoutInterval:(NSTimeInterval)t; - (void)setCachePolicy:(NSURLRequestCachePolicy)p;
 - (void)setValue:(nullable NSString *)v forHTTPHeaderField:(NSString *)f; - (void)addValue:(NSString *)v forHTTPHeaderField:(NSString *)f;
 - (void)setAllHTTPHeaderFields:(nullable NSDictionary<NSString *, NSString *> *)d;

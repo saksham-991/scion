@@ -16,7 +16,8 @@ const char *class_getName(Class); const char *sel_getName(SEL); SEL sel_register
 id objc_msgSend(id, SEL, ...);
 void *_Block_copy(const void *); void _Block_release(const void *);
 void _scion_objc_setup_blocks(Class, Class, Class); Class objc_getClass(const char *);
-long write(int, const void *, size_t); size_t strlen(const char *); void abort(void);
+long write(int, const void *, size_t); size_t strlen(const char *); void abort(void); char *getenv(const char *);
+const char *protocol_getName(id);
 
 __attribute__((objc_root_class))
 @interface NSObject { Class isa; }
@@ -70,7 +71,15 @@ __attribute__((objc_root_class))
 - (BOOL)isKindOfClass:(Class)c { for (Class k = object_getClass(self); k; k = class_getSuperclass(k)) if (k == c) return YES; return NO; }
 - (BOOL)isMemberOfClass:(Class)c { return object_getClass(self) == c; }
 - (BOOL)respondsToSelector:(SEL)s { return class_respondsToSelector(object_getClass(self), s); }
-- (BOOL)conformsToProtocol:(id)p { for (Class k = object_getClass(self); k; k = class_getSuperclass(k)) if (class_conformsToProtocol(k, p)) return YES; return NO; }
+- (BOOL)conformsToProtocol:(id)p {
+    for (Class k = object_getClass(self); k; k = class_getSuperclass(k)) if (class_conformsToProtocol(k, p)) return YES;
+    if (getenv("SCION_OBJC_PROTO_DEBUG")) {  /* name the class/protocol pair that failed */
+        const char *cn = class_getName(object_getClass(self)), *pn = protocol_getName(p);
+        write(2, cn, strlen(cn)); write(2, " does not conform to ", 21);
+        if (pn) write(2, pn, strlen(pn)); write(2, "\n", 1);
+    }
+    return NO;
+}
 - (NSUInteger)hash { return (NSUInteger)self; }
 - (BOOL)isEqual:(id)o { return self == o; }
 - (BOOL)isProxy { return NO; }

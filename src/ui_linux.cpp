@@ -985,6 +985,28 @@ static int menu_text(Canvas *c, int x, int top, int bh, const std::string &s, ui
     return (int)((pen + 63) >> 6) - x;
 }
 enum : uint32_t { M_BG = 0xFFF5F5F5, M_BAR = 0xFFEDEDED, M_LINE = 0xFFC8C8C8, M_SEL = 0xFF3D7BD6, M_TEXT = 0xFF1E1E1E, M_DIS = 0xFF9A9A9A, M_WHITE = 0xFFFFFFFF };
+#include "apple_logo.h"
+static bool apple_inside(const float (*p)[2], int n, float x, float y) {
+    bool in = false;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float xi = p[i][0], yi = p[i][1], xj = p[j][0], yj = p[j][1];
+        if ((yi > y) != (yj > y) && x < xj + (xi - xj) * (y - yj) / (yi - yj)) in = !in;
+    }
+    return in;
+}
+/* the Apple logo: the glyph polygon, scaled from its 16-unit box, 4x4 subpixel coverage */
+static void draw_apple_logo(Canvas &c, int x0, int y0, int size) {
+    int nb = (int)(sizeof kAppleBody / sizeof *kAppleBody), nl = (int)(sizeof kAppleLeaf / sizeof *kAppleLeaf);
+    for (int yy = 0; yy < size; yy++) for (int xx = 0; xx < size; xx++) {
+        int hits = 0;
+        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+            float vx = ((xx + (sx + 0.5f) / 4) / size) * 16.0f;
+            float vy = ((yy + (sy + 0.5f) / 4) / size) * 16.0f;
+            if (apple_inside(kAppleBody, nb, vx, vy) || apple_inside(kAppleLeaf, nl, vx, vy)) hits++;
+        }
+        if (hits) c.blend(x0 + xx, y0 + yy, M_TEXT, hits * 255 / 16);
+    }
+}
 
 /* ---------------------------------------------------------------- the bar */
 static std::vector<int> menu_children(const std::vector<MItem> &it, int parent) {   /* parent -1: the level-0 rows */
@@ -996,7 +1018,7 @@ static std::vector<int> menu_children(const std::vector<MItem> &it, int parent) 
 static void bar_layout(Win *w) {   /* the titles' x and width, in client pixels */
     PxScale sc(w->dpi);
     w->bar_top = menu_children(g_mbar, -1); w->bar_x.clear(); w->bar_w.clear();
-    int x = px(6);
+    int x = px(28);   /* room for the Apple logo at the left */
     for (size_t k = 0; k < w->bar_top.size(); k++) {
         int tw = menu_text(nullptr, 0, 0, 0, g_mbar[w->bar_top[k]].title, 0, k == 0) + px(18);
         w->bar_x.push_back(x); w->bar_w.push_back(tw); x += tw;
@@ -1007,6 +1029,10 @@ static void draw_bar(Win *w, SDL_Surface *s) {   /* UI thread */
     bar_layout(w);
     Canvas c(s->w, w->mb, M_BAR);
     c.fill(0, w->mb - 1, c.w, 1, M_LINE);
+    {   /* Apple logo in the menu bar */
+        int sz = px(15), ax = (px(28) - sz) / 2, ay = (w->mb - sz) / 2;
+        draw_apple_logo(c, ax, ay, sz);
+    }
     int wx = 0, wy = 0; SDL_GetWindowPosition(w->sw, &wx, &wy);
     std::lock_guard<std::mutex> l(g_geom_mu);
     for (size_t k = 0; k < w->bar_top.size(); k++) {
@@ -1014,6 +1040,12 @@ static void draw_bar(Win *w, SDL_Surface *s) {   /* UI thread */
         if (open || hot) c.fill(w->bar_x[k], px(2), w->bar_w[k], w->mb - px(4), open ? M_SEL : M_LINE);
         menu_text(&c, w->bar_x[k] + px(9), 0, w->mb, g_mbar[w->bar_top[k]].title, open ? M_WHITE : M_TEXT, k == 0);
         g_geom[g_mbar[w->bar_top[k]].id] = SDL_Rect{wx + w->bar_x[k], wy, w->bar_w[k], w->mb};
+    }
+    {   /* clock at the right of the menu bar */
+        time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt);
+        char tb[64]; strftime(tb, sizeof tb, "%a %b %e  %l:%M %p", &lt);
+        int tw = menu_text(nullptr, 0, 0, 0, tb, 0, false);
+        menu_text(&c, c.w - tw - px(12), 0, w->mb, tb, M_TEXT, false);
     }
     SDL_Surface *src = SDL_CreateRGBSurfaceWithFormatFrom(c.px.data(), c.w, c.h, 32, c.w * 4, SDL_PIXELFORMAT_ARGB8888);
     if (src) { SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_NONE); SDL_BlitSurface(src, nullptr, s, nullptr); SDL_FreeSurface(src); }
@@ -1868,7 +1900,11 @@ HCABI A hc_ui(A op, A a, A b, A c, A d, A e) {
     case UI_WAKE: { std::lock_guard<std::mutex> l(g_qmu); g_woken = true; } g_qcv.notify_all(); return 0;
     case UI_WINDOW_CREATE: case UI_WINDOW_SET: case UI_WINDOW_INFO: case UI_SCREEN: case UI_MENU: case UI_CURSOR: case UI_MOUSE_POS:
     case UI_INJECT: case UI_FILE_DIALOG: case UI_POPUP_MENU: case UI_STATUS_ITEM: case UI_CLIPBOARD:
-        return on_ui((int)op, a, b, c, d, e);
+        if (getenv("SCION_UI_TRACE")) fprintf(stderr, "[scion-ui] op=%lld a=%lld b=%lld c=%lld d=%lld\n",
+            (long long)op, (long long)a, (long long)b, (long long)c, (long long)d);
+        { A r = on_ui((int)op, a, b, c, d, e);
+          if (getenv("SCION_UI_TRACE")) fprintf(stderr, "[scion-ui] op=%lld -> %lld\n", (long long)op, (long long)r);
+          return r; }
     case UI_STATUS_MENU: return tray_menu((int)a, (const MwMenuItem *)b, b ? c : 0);
     case UI_WINDOW_HWND: { std::lock_guard<std::mutex> l(g_wmu); Win *w = a && (size_t)a <= g_wins.size() ? g_wins[(size_t)a - 1] : nullptr; return w ? (A)w->sw : 0; }   /* the SDL_Window, for a Linux Metal host */
     case UI_MENU_STATE: {
